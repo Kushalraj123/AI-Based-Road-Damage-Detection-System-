@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import Navbar from './components/Navbar';
 import HeroSection from './components/HeroSection';
 import TechPipeline from './components/TechPipeline';
@@ -46,13 +46,14 @@ export default function App() {
 
   const [notifications, setNotifications] = useState([]);
   const [activeToast, setActiveToast] = useState(null);
-  const [seenNotificationIds, setSeenNotificationIds] = useState(new Set());
+  const seenNotificationIdsRef = useRef(new Set());
 
-  // Polling notifications from backend
+  // Polling notifications from backend (30s interval, paused when browser tab is hidden)
   useEffect(() => {
     if (!backendOnline) return;
 
     const pollNotifications = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         const res = await apiFetch(`${BACKEND_URL}/api/notifications`);
         if (res.ok) {
@@ -60,13 +61,9 @@ export default function App() {
           setNotifications(data);
           
           // Check for new notifications
-          const unseen = data.filter(notif => !seenNotificationIds.has(notif.id));
+          const unseen = data.filter(notif => !seenNotificationIdsRef.current.has(notif.id));
           if (unseen.length > 0) {
-            // Mark as seen
-            unseen.forEach(notif => seenNotificationIds.add(notif.id));
-            setSeenNotificationIds(new Set(seenNotificationIds));
-            
-            // Pop up the most recent unseen toast
+            unseen.forEach(notif => seenNotificationIdsRef.current.add(notif.id));
             const latest = unseen[unseen.length - 1];
             setActiveToast(latest);
             sounds.playLockOn();
@@ -76,14 +73,14 @@ export default function App() {
           }
         }
       } catch (err) {
-        console.error("Error polling notifications:", err);
+        console.warn("Notification sync notice:", err);
       }
     };
 
     pollNotifications();
-    const interval = setInterval(pollNotifications, 3000);
+    const interval = setInterval(pollNotifications, 30000);
     return () => clearInterval(interval);
-  }, [backendOnline, seenNotificationIds]);
+  }, [backendOnline]);
 
   const handleToggleTheme = () => {
     const nextTheme = toggleTheme();

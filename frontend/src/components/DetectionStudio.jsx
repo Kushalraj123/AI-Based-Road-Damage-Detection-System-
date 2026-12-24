@@ -575,7 +575,7 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
           durationSec: data.duration_sec ?? prev.durationSec,
           width: data.width ?? prev.width,
           height: data.height ?? prev.height,
-          thumbnailUrl: data.thumbnail_url ? `${base}${data.thumbnail_url}?t=${Date.now()}` : prev.thumbnailUrl
+          thumbnailUrl: data.thumbnail_base64 || (data.thumbnail_url ? `${base}${data.thumbnail_url}?t=${Date.now()}` : prev.thumbnailUrl)
         }));
 
         if (data.status === 'completed') {
@@ -2332,7 +2332,7 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
                       No Road Image Loaded
                     </div>
                     <div style={{ fontSize: '0.8rem', color: 'var(--text-tertiary)', maxWidth: '320px', lineHeight: 1.5 }}>
-                      Select a preset sample above, drag and drop an image, or switch to the camera tab to start scanning.
+                      Select a preset sample above, drag and drop an image, or switch to the Upload Dashcam Video tab to start scanning.
                     </div>
                   </div>
                 ) : (

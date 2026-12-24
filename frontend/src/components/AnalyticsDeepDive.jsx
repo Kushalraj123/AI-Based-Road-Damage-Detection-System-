@@ -45,12 +45,14 @@ export default function AnalyticsDeepDive() {
     }
   };
 
-  // Load real telemetry on mount + auto-poll every 4s
+  // Load real telemetry on mount + auto-poll every 25s (paused when tab is hidden)
   useEffect(() => {
     fetchAnalyticsStats(false);
     const interval = setInterval(() => {
-      fetchAnalyticsStats(false);
-    }, 4000);
+      if (typeof document === 'undefined' || !document.hidden) {
+        fetchAnalyticsStats(false);
+      }
+    }, 25000);
     return () => clearInterval(interval);
   }, []);
 

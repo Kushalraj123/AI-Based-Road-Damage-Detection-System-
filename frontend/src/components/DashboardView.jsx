@@ -58,10 +58,12 @@ export default function DashboardView({ onNavigateToDetection, onNavigateToMap }
 
   useEffect(() => {
     fetchDashboardStats();
-    // Auto-poll telemetry every 4 seconds
+    // Auto-poll telemetry every 25 seconds (paused when tab is hidden)
     const interval = setInterval(() => {
-      fetchDashboardStats(false);
-    }, 4000);
+      if (typeof document === 'undefined' || !document.hidden) {
+        fetchDashboardStats(false);
+      }
+    }, 25000);
     return () => clearInterval(interval);
   }, []);
 

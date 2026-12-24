@@ -301,7 +301,11 @@ export default function ReportsGenerator({ syncedAuditReport, onNavigateToDetect
 
   useEffect(() => {
     fetchReportsData();
-    const interval = setInterval(fetchReportsData, 3000);
+    const interval = setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        fetchReportsData();
+      }
+    }, 30000);
     return () => clearInterval(interval);
   }, []);
 
@@ -678,23 +682,37 @@ export default function ReportsGenerator({ syncedAuditReport, onNavigateToDetect
         ? item.coordinates
         : [13.016830, 76.127376]);
 
-    const resolvedThumbnailUrl = item.thumbnail_url ? resolveMediaUrl(item.thumbnail_url) : null;
-    if (isVid && resolvedThumbnailUrl) {
-      fallbackImg = resolvedThumbnailUrl;
-    }
+    // Resolve media strictly from real live disk files or persisted base64 previews (never fake stock images or 404 URLs)
+    const persistedProcessed = item.processed_preview_base64 || null;
+    const persistedOriginal = item.original_preview_base64 || null;
+    const persistedThumb = item.thumbnail_base64 || null;
 
-    const resolvedProcessedUrl = item.processed_url
-      ? resolveMediaUrl(item.processed_url)
-      : (isVid ? resolveMediaUrl('/processed/processed_5d234f54-afb9-4acb-8c8c-042b4cfadc47.mp4') : fallbackImg);
+    const procAvailableOnDisk = item.processed_on_disk !== false;
+    const origAvailableOnDisk = item.original_on_disk !== false;
+    const thumbAvailableOnDisk = item.thumbnail_on_disk !== false;
+    const depthAvailableOnDisk = item.depth_on_disk !== false;
 
-    const resolvedOriginalUrl = item.original_url
-      ? resolveMediaUrl(item.original_url)
-      : (isVid ? resolveMediaUrl('/uploads/5d234f54-afb9-4acb-8c8c-042b4cfadc47.mp4') : fallbackImg);
+    const diskProcessedUrl = (item.processed_url && procAvailableOnDisk) ? resolveMediaUrl(item.processed_url) : null;
+    const diskOriginalUrl = (item.original_url && origAvailableOnDisk) ? resolveMediaUrl(item.original_url) : null;
+    const diskThumbUrl = (item.thumbnail_url && thumbAvailableOnDisk) ? resolveMediaUrl(item.thumbnail_url) : null;
+
+    const resolvedProcessedUrl = isVid
+      ? diskProcessedUrl
+      : (diskProcessedUrl || persistedProcessed);
+
+    const resolvedOriginalUrl = isVid
+      ? diskOriginalUrl
+      : (diskOriginalUrl || persistedOriginal || persistedProcessed);
+
+    const resolvedThumbnailUrl = persistedThumb || diskThumbUrl || null;
+    const resolvedFallbackImg = isVid
+      ? resolvedThumbnailUrl
+      : (persistedProcessed || persistedOriginal || null);
 
     let resolvedDepthUrl = null;
-    if (item.depth_map_url) {
+    if (item.depth_map_url && depthAvailableOnDisk) {
       resolvedDepthUrl = resolveMediaUrl(item.depth_map_url);
-    } else if (!isVid && item.processed_url && item.processed_url.includes('/processed/processed_')) {
+    } else if (!isVid && diskProcessedUrl && item.processed_url && item.processed_url.includes('/processed/processed_') && item.depth_on_disk === true) {
       resolvedDepthUrl = resolveMediaUrl(item.processed_url.replace('/processed/processed_', '/processed/depth_'));
     }
 
@@ -747,7 +765,8 @@ export default function ReportsGenerator({ syncedAuditReport, onNavigateToDetect
       originalUrl: resolvedOriginalUrl,
       depthMapUrl: resolvedDepthUrl,
       videoUrl: isVid ? resolvedProcessedUrl : null,
-      fallbackImageUrl: fallbackImg,
+      thumbnailUrl: resolvedThumbnailUrl,
+      fallbackImageUrl: resolvedFallbackImg,
       imageDimensions: (item.width && item.height)
         ? `${item.width} × ${item.height} px`
         : (isVid ? '1920 × 1080 px (FHD 30fps H.264)' : '1280 × 960 px (Calibrated Optical)'),
@@ -879,15 +898,17 @@ export default function ReportsGenerator({ syncedAuditReport, onNavigateToDetect
         `;
       }).join('');
 
-      const printImgSrc = (rep.mediaType === 'video' ? (capturedVideoFrame || rep.fallbackImageUrl || '/images/pothole_survey.jpg') : (rep.processedUrl || rep.image || rep.fallbackImageUrl || '/images/pothole_real.jpg'));
+      const printImgSrc = (rep.mediaType === 'video'
+        ? (capturedVideoFrame || rep.thumbnailUrl || rep.fallbackImageUrl || null)
+        : (rep.processedUrl || rep.image || rep.fallbackImageUrl || null));
       const mediaSectionHtml = `
-        <div style="display: grid; grid-template-columns: 1.15fr 1fr; gap: 12px; margin-bottom: 12px; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px; background: #f8fafc;">
-          <div>
+        <div style="display: grid; grid-template-columns: ${printImgSrc ? '1.15fr 1fr' : '1fr'}; gap: 12px; margin-bottom: 12px; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px; background: #f8fafc;">
+          ${printImgSrc ? `<div>
             <div style="font-size: 9.5px; font-weight: 800; color: #0369a1; text-transform: uppercase; margin-bottom: 6px;">
               Captured ${rep.mediaType === 'video' ? 'Dashcam Video Frame' : 'Road Inspection Photo'} — ${rep.filename || 'Scan Media'}
             </div>
-            <img src="${printImgSrc}" style="width: 100%; max-height: 240px; object-fit: contain; background: #070b14; border-radius: 6px; border: 1px solid #94a3b8;" onerror="this.src='/images/pothole_real.jpg'" />
-          </div>
+            <img src="${printImgSrc}" style="width: 100%; max-height: 240px; object-fit: contain; background: #070b14; border-radius: 6px; border: 1px solid #94a3b8;" />
+          </div>` : ''}
           <div style="display: flex; flex-direction: column; justify-content: space-between; font-size: 10px; color: #334155;">
             <div>
               <div style="font-size: 9.5px; font-weight: 800; color: #0f172a; text-transform: uppercase; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; margin-bottom: 6px;">
@@ -1723,8 +1744,8 @@ export default function ReportsGenerator({ syncedAuditReport, onNavigateToDetect
                       const defectsCount = item.total_damage !== undefined ? Number(item.total_damage) : 1;
                       const sev = item.severity || 'High';
                       const thumbSrc = !isVid
-                        ? (resolveMediaUrl(item.processed_url || item.original_url) || '/images/pothole_real.jpg')
-                        : (resolveMediaUrl(item.thumbnail_url) || '/images/pothole_survey.jpg');
+                        ? (item.processed_preview_base64 || item.original_preview_base64 || (item.processed_on_disk !== false && item.processed_url ? resolveMediaUrl(item.processed_url) : null) || (item.original_on_disk !== false && item.original_url ? resolveMediaUrl(item.original_url) : null))
+                        : (item.thumbnail_base64 || (item.thumbnail_on_disk !== false && item.thumbnail_url ? resolveMediaUrl(item.thumbnail_url) : null));
 
                       return (
                         <tr
@@ -1755,16 +1776,19 @@ export default function ReportsGenerator({ syncedAuditReport, onNavigateToDetect
                                 justifyContent: 'center'
                               }}
                             >
-                              <img
-                                src={thumbSrc}
-                                alt={item.filename || 'Scan preview'}
-                                onError={(e) => {
-                                  e.currentTarget.onerror = null;
-                                  e.currentTarget.src = isVid ? '/images/pothole_survey.jpg' : '/images/pothole_real.jpg';
-                                }}
-                                style={{ width: '100%', height: '100%', objectFit: 'contain' }}
-                              />
-                              {isVid && (
+                              {thumbSrc ? (
+                                <img
+                                  src={thumbSrc}
+                                  alt={item.filename || 'Scan preview'}
+                                  onError={(e) => {
+                                    e.currentTarget.style.display = 'none';
+                                  }}
+                                  style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+                                />
+                              ) : (
+                                isVid ? <VideoIcon size={15} color="var(--accent-purple)" /> : <ImageIcon size={15} color="var(--accent-cyan)" />
+                              )}
+                              {isVid && thumbSrc && (
                                 <div
                                   style={{
                                     position: 'absolute',
@@ -1891,21 +1915,23 @@ export default function ReportsGenerator({ syncedAuditReport, onNavigateToDetect
           {/* CAPTURED MEDIA (ROAD PHOTO OR DASHCAM VIDEO) & COMPLETE SCAN INFORMATION */}
           {(() => {
             const isVideo = activeReport.mediaType === 'video';
-            const fallbackImg = activeReport.fallbackImageUrl || '/images/pothole_real.jpg';
-            const currentImgSrc = mediaViewTab === 'original'
-              ? (mediaLoadError.original ? fallbackImg : (activeReport.originalUrl || activeReport.image || fallbackImg))
+            const persistedFallback = activeReport.thumbnailUrl || activeReport.fallbackImageUrl || null;
+            const rawImgCandidate = mediaViewTab === 'original'
+              ? (mediaLoadError.original ? persistedFallback : (activeReport.originalUrl || activeReport.image || persistedFallback))
               : mediaViewTab === 'depth'
-                ? (mediaLoadError.depth ? fallbackImg : (activeReport.depthMapUrl || activeReport.processedUrl || activeReport.image || fallbackImg))
+                ? (mediaLoadError.depth ? null : activeReport.depthMapUrl)
                 : mediaViewTab === 'photo_frame'
-                  ? (capturedVideoFrame || fallbackImg)
-                  : (mediaLoadError.processed ? fallbackImg : (activeReport.processedUrl || activeReport.image || fallbackImg));
+                  ? (capturedVideoFrame || (mediaLoadError.frame ? null : persistedFallback))
+                  : (mediaLoadError.processed ? (mediaLoadError.fallback ? null : persistedFallback) : (activeReport.processedUrl || activeReport.image || persistedFallback));
 
-            const currentVideoSrc = mediaViewTab === 'original'
+            const currentImgSrc = rawImgCandidate && !mediaLoadError[`src:${rawImgCandidate}`] ? rawImgCandidate : null;
+
+            const rawVideoCandidate = mediaViewTab === 'original'
               ? (activeReport.originalUrl || activeReport.videoUrl)
               : (activeReport.processedUrl || activeReport.videoUrl);
+            const currentVideoSrc = rawVideoCandidate && !mediaLoadError[`vid:${rawVideoCandidate}`] ? rawVideoCandidate : null;
 
-            const showOverlayBoxes = (isVideo && mediaViewTab === 'photo_frame' && !capturedVideoFrame) ||
-              (!isVideo && ((mediaViewTab === 'processed' && mediaLoadError.processed) || currentImgSrc.startsWith('/images/')));
+            const showOverlayBoxes = false;
 
             const detectedClasses = (activeReport.classesDetected && activeReport.classesDetected.length > 0)
               ? activeReport.classesDetected
@@ -2046,7 +2072,7 @@ export default function ReportsGenerator({ syncedAuditReport, onNavigateToDetect
                       justifyContent: 'center'
                     }}
                   >
-                    {isVideo && mediaViewTab !== 'photo_frame' && !mediaLoadError.video && currentVideoSrc ? (
+                    {isVideo && mediaViewTab !== 'photo_frame' && currentVideoSrc ? (
                       <video
                         key={currentVideoSrc}
                         src={currentVideoSrc}
@@ -2056,7 +2082,7 @@ export default function ReportsGenerator({ syncedAuditReport, onNavigateToDetect
                         loop
                         playsInline
                         crossOrigin="anonymous"
-                        poster={capturedVideoFrame || fallbackImg}
+                        poster={capturedVideoFrame || persistedFallback || undefined}
                         onLoadedData={(e) => {
                           try {
                             const vid = e.currentTarget;
@@ -2073,7 +2099,7 @@ export default function ReportsGenerator({ syncedAuditReport, onNavigateToDetect
                           }
                         }}
                         onError={() => {
-                          setMediaLoadError(prev => ({ ...prev, video: true }));
+                          setMediaLoadError(prev => ({ ...prev, video: true, [`vid:${currentVideoSrc}`]: true }));
                         }}
                         style={{
                           width: '100%',
@@ -2082,7 +2108,7 @@ export default function ReportsGenerator({ syncedAuditReport, onNavigateToDetect
                           display: 'block'
                         }}
                       />
-                    ) : (
+                    ) : currentImgSrc ? (
                       <div
                         onClick={() => setShowLightbox(true)}
                         style={{ position: 'relative', width: '100%', cursor: 'zoom-in', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
@@ -2091,21 +2117,18 @@ export default function ReportsGenerator({ syncedAuditReport, onNavigateToDetect
                           src={currentImgSrc}
                           alt={activeReport.filename || 'Captured Road Inspection'}
                           onError={() => {
-                            if (mediaViewTab === 'original' && !mediaLoadError.original) {
-                              setMediaLoadError(prev => ({ ...prev, original: true }));
-                            } else if (mediaViewTab === 'depth' && !mediaLoadError.depth) {
-                              setMediaLoadError(prev => ({ ...prev, depth: true }));
-                            } else if (!mediaLoadError.processed) {
-                              setMediaLoadError(prev => ({ ...prev, processed: true }));
-                            }
+                            setMediaLoadError(prev => ({
+                              ...prev,
+                              [`src:${currentImgSrc}`]: true,
+                              ...(mediaViewTab === 'original' ? { original: true } : mediaViewTab === 'depth' ? { depth: true } : mediaViewTab === 'photo_frame' ? { frame: true } : { processed: true })
+                            }));
                           }}
                           style={{
                             width: '100%',
                             height: 'auto',
                             maxHeight: '540px',
                             objectFit: 'contain',
-                            display: 'block',
-                            filter: mediaViewTab === 'depth' && mediaLoadError.depth ? 'hue-rotate(190deg) saturate(2.2) contrast(1.25)' : 'none'
+                            display: 'block'
                           }}
                         />
 
@@ -2214,6 +2237,41 @@ export default function ReportsGenerator({ syncedAuditReport, onNavigateToDetect
                           <span>Expand Photo</span>
                         </button>
                       </div>
+                    ) : (
+                      <div
+                        style={{
+                          padding: '2.5rem 1.75rem',
+                          textAlign: 'center',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: '0.65rem',
+                          maxWidth: '420px'
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: '54px',
+                            height: '54px',
+                            borderRadius: '14px',
+                            background: isVideo ? 'rgba(168, 85, 247, 0.14)' : 'rgba(6, 182, 212, 0.14)',
+                            border: `1px solid ${isVideo ? 'rgba(168, 85, 247, 0.35)' : 'rgba(6, 182, 212, 0.35)'}`,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            color: isVideo ? 'var(--accent-purple)' : 'var(--accent-cyan)'
+                          }}
+                        >
+                          {isVideo ? <Film size={26} /> : <ImageIcon size={26} />}
+                        </div>
+                        <div style={{ fontSize: '0.9rem', fontWeight: 700, color: 'var(--text-primary)' }}>
+                          {isVideo ? 'Archived Video Stream Unavailable' : 'Archived Media File Unavailable'}
+                        </div>
+                        <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                          The temporary media file for <strong style={{ color: 'var(--text-primary)' }}>{activeReport.filename}</strong> expired from cloud container storage after a restart. All detection telemetry, dimensions, and repair estimates remain intact. New scans embed persistent previews automatically.
+                        </div>
+                      </div>
                     )}
                   </div>
 
@@ -2222,30 +2280,32 @@ export default function ReportsGenerator({ syncedAuditReport, onNavigateToDetect
                     <div style={{ fontFamily: 'var(--font-mono)' }}>
                       Resolution: <strong style={{ color: 'var(--text-secondary)' }}>{activeReport.imageDimensions || '1280 × 960 px'}</strong> • Latency: <strong style={{ color: 'var(--accent-cyan)' }}>{activeReport.inferenceTimeMs || 118.4} ms</strong>
                     </div>
-                    <div style={{ display: 'flex', gap: '0.5rem' }}>
-                      <a
-                        href={isVideo && mediaViewTab !== 'photo_frame' ? (currentVideoSrc || currentImgSrc) : currentImgSrc}
-                        download={activeReport.filename || (isVideo ? 'dashcam_inspection.mp4' : 'road_inspection.jpg')}
-                        target="_blank"
-                        rel="noreferrer"
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '0.3rem',
-                          padding: '4px 10px',
-                          borderRadius: '6px',
-                          background: 'var(--bg-canvas)',
-                          border: '1px solid var(--border-subtle)',
-                          color: 'var(--text-primary)',
-                          textDecoration: 'none',
-                          fontWeight: 600,
-                          fontSize: '0.72rem'
-                        }}
-                      >
-                        <Download size={12} color="var(--accent-cyan)" />
-                        <span>Download {isVideo && mediaViewTab !== 'photo_frame' ? 'Video' : 'Photo'}</span>
-                      </a>
-                    </div>
+                    {(currentVideoSrc || currentImgSrc) && (
+                      <div style={{ display: 'flex', gap: '0.5rem' }}>
+                        <a
+                          href={isVideo && mediaViewTab !== 'photo_frame' && currentVideoSrc ? currentVideoSrc : currentImgSrc}
+                          download={activeReport.filename || (isVideo ? 'dashcam_inspection.mp4' : 'road_inspection.jpg')}
+                          target="_blank"
+                          rel="noreferrer"
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '0.3rem',
+                            padding: '4px 10px',
+                            borderRadius: '6px',
+                            background: 'var(--bg-canvas)',
+                            border: '1px solid var(--border-subtle)',
+                            color: 'var(--text-primary)',
+                            textDecoration: 'none',
+                            fontWeight: 600,
+                            fontSize: '0.72rem'
+                          }}
+                        >
+                          <Download size={12} color="var(--accent-cyan)" />
+                          <span>Download {isVideo && mediaViewTab !== 'photo_frame' && currentVideoSrc ? 'Video' : 'Photo'}</span>
+                        </a>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -2581,19 +2641,27 @@ export default function ReportsGenerator({ syncedAuditReport, onNavigateToDetect
             </div>
 
             <div style={{ borderRadius: '10px', overflow: 'hidden', background: '#050811', border: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'center', maxHeight: '75vh' }}>
-              <img
-                src={
-                  mediaViewTab === 'original'
-                    ? (mediaLoadError.original ? (activeReport.fallbackImageUrl || '/images/pothole_real.jpg') : (activeReport.originalUrl || activeReport.image || '/images/pothole_real.jpg'))
-                    : mediaViewTab === 'depth'
-                      ? (mediaLoadError.depth ? (activeReport.fallbackImageUrl || '/images/pothole_real.jpg') : (activeReport.depthMapUrl || activeReport.processedUrl || '/images/pothole_real.jpg'))
-                      : mediaViewTab === 'photo_frame'
-                        ? (capturedVideoFrame || activeReport.fallbackImageUrl || '/images/pothole_survey.jpg')
-                        : (mediaLoadError.processed ? (activeReport.fallbackImageUrl || '/images/pothole_real.jpg') : (activeReport.processedUrl || activeReport.image || '/images/pothole_real.jpg'))
-                }
-                alt={activeReport.filename || 'Inspection Fullscreen'}
-                style={{ maxWidth: '100%', maxHeight: '72vh', objectFit: 'contain' }}
-              />
+              {(() => {
+                const persisted = activeReport.thumbnailUrl || activeReport.fallbackImageUrl || null;
+                const lightboxSrc = mediaViewTab === 'original'
+                  ? (mediaLoadError.original ? persisted : (activeReport.originalUrl || activeReport.image || persisted))
+                  : mediaViewTab === 'depth'
+                    ? (mediaLoadError.depth ? null : activeReport.depthMapUrl)
+                    : mediaViewTab === 'photo_frame'
+                      ? (capturedVideoFrame || persisted)
+                      : (mediaLoadError.processed ? persisted : (activeReport.processedUrl || activeReport.image || persisted));
+                return lightboxSrc ? (
+                  <img
+                    src={lightboxSrc}
+                    alt={activeReport.filename || 'Inspection Fullscreen'}
+                    style={{ maxWidth: '100%', maxHeight: '72vh', objectFit: 'contain' }}
+                  />
+                ) : (
+                  <div style={{ padding: '2rem', color: 'var(--text-tertiary)', fontSize: '0.85rem' }}>
+                    Preview unavailable for archived media.
+                  </div>
+                );
+              })()}
             </div>
           </div>
         </div>

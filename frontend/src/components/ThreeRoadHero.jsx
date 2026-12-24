@@ -274,13 +274,17 @@ export default function ThreeRoadHero({ onDamageClick }) {
 
     // --- Animation Loop with IntersectionObserver Optimization ---
     let animId;
-    let clock = new THREE.Clock();
+    const startTime = performance.now();
+    let lastTime = startTime;
     let speed = 12.0;
     let isVisible = true;
 
     const observer = new IntersectionObserver(
       ([entry]) => {
         isVisible = entry.isIntersecting;
+        if (isVisible) {
+          lastTime = performance.now();
+        }
       },
       { threshold: 0.05 }
     );
@@ -290,8 +294,10 @@ export default function ThreeRoadHero({ onDamageClick }) {
       animId = requestAnimationFrame(animate);
       if (!isVisible) return;
 
-      const delta = clock.getDelta();
-      const time = clock.getElapsedTime();
+      const now = performance.now();
+      const delta = Math.min(0.1, (now - lastTime) / 1000);
+      lastTime = now;
+      const time = (now - startTime) / 1000;
 
       // Move Lane Dashes
       const totalDashSpan = dashCount * (dashLength + dashGap);

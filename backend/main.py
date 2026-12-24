@@ -305,6 +305,63 @@ from db import (
     get_db_status
 )
 
+def encode_history_preview_b64(img_or_path: Any, max_dim: int = 640, quality: int = 68) -> Optional[str]:
+    """Encode an OpenCV BGR image or file path into a compact JPEG data URL for persistent DB history."""
+    try:
+        img = cv2.imread(img_or_path) if isinstance(img_or_path, str) else img_or_path
+        if img is None:
+            return None
+        h, w = img.shape[:2]
+        if max(h, w) > max_dim:
+            scale = float(max_dim) / float(max(h, w))
+            img = cv2.resize(img, (max(1, int(round(w * scale))), max(1, int(round(h * scale)))), interpolation=cv2.INTER_AREA)
+        ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+        if not ok:
+            return None
+        return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
+    except Exception:
+        return None
+
+
+def _media_file_exists(url_path: Optional[str]) -> bool:
+    """Check whether a /uploads/... or /processed/... path exists on the local/container disk."""
+    if not url_path or not isinstance(url_path, str):
+        return False
+    if url_path.startswith("/processed/"):
+        return os.path.isfile(os.path.join(PROCESSED_DIR, os.path.basename(url_path)))
+    if url_path.startswith("/uploads/"):
+        return os.path.isfile(os.path.join(UPLOAD_DIR, os.path.basename(url_path)))
+    return False
+
+
+def annotate_history_media(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Annotate history records with live file availability so clients never trigger 404/ORB errors."""
+    enriched = []
+    for rec in records:
+        item = dict(rec)
+        is_vid = "video" in str(item.get("type", "")).lower()
+        proc_on_disk = _media_file_exists(item.get("processed_url"))
+        orig_on_disk = _media_file_exists(item.get("original_url"))
+        thumb_on_disk = _media_file_exists(item.get("thumbnail_url"))
+        depth_url = item.get("depth_map_url")
+        if not depth_url and not is_vid and isinstance(item.get("processed_url"), str) and "/processed/processed_" in item["processed_url"]:
+            candidate_depth = item["processed_url"].replace("/processed/processed_", "/processed/depth_")
+            if _media_file_exists(candidate_depth):
+                depth_url = candidate_depth
+                item["depth_map_url"] = depth_url
+        depth_on_disk = _media_file_exists(depth_url)
+
+        item["processed_on_disk"] = proc_on_disk
+        item["original_on_disk"] = orig_on_disk
+        item["thumbnail_on_disk"] = thumb_on_disk
+        item["depth_on_disk"] = depth_on_disk
+        item["has_persisted_preview"] = bool(
+            item.get("processed_preview_base64") or item.get("thumbnail_base64")
+        )
+        enriched.append(item)
+    return enriched
+
+
 # History Database helpers (backed by MongoDB Atlas + local backup)
 def load_history() -> List[Dict[str, Any]]:
     return get_detection_history()
@@ -1407,12 +1464,14 @@ def video_processing_thread(task_id: str, input_path: str, model_id: str, conf_t
         if written_frames == 0:
             raise RuntimeError("No readable video frames could be decoded from this file.")
 
-        # Save real annotated keyframe thumbnail
+        # Save real annotated keyframe thumbnail (both to disk and as persistent base64 for ephemeral clouds)
         thumb_to_save = best_thumb_frame if best_thumb_frame is not None else fallback_thumb_frame
         thumbnail_url = None
+        thumbnail_base64 = None
         if thumb_to_save is not None:
             cv2.imwrite(thumb_path, thumb_to_save, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
             thumbnail_url = f"/processed/{thumb_filename}"
+            thumbnail_base64 = encode_history_preview_b64(thumb_to_save, max_dim=640, quality=70)
 
         # Convert video to web-standard H.264 MP4 with faststart for instant browser streaming
         video_tasks[task_id]["progress_percent"] = 97
@@ -1457,6 +1516,7 @@ def video_processing_thread(task_id: str, input_path: str, model_id: str, conf_t
             "original_url": f"/uploads/{os.path.basename(input_path)}",
             "processed_url": f"/processed/{final_output_filename}",
             "thumbnail_url": thumbnail_url,
+            "thumbnail_base64": thumbnail_base64,
             "width": out_w,
             "height": out_h,
             "duration_sec": actual_duration_sec,
@@ -1474,6 +1534,7 @@ def video_processing_thread(task_id: str, input_path: str, model_id: str, conf_t
             "model_id": resolved_model_id,
             "processed_url": f"/processed/{final_output_filename}",
             "thumbnail_url": thumbnail_url,
+            "thumbnail_base64": thumbnail_base64,
             "width": out_w,
             "height": out_h,
             "out_fps": out_fps,
@@ -1653,6 +1714,11 @@ async def detect_image(
         # Run detection
         result = process_detection(temp_filepath, model_id, conf_threshold)
         
+        # Build compact persistent base64 previews so Reports & View Manifest survive ephemeral cloud restarts
+        proc_disk_path = os.path.join(PROCESSED_DIR, os.path.basename(result["processed_image_url"]))
+        processed_preview_b64 = encode_history_preview_b64(proc_disk_path, max_dim=640, quality=70)
+        original_preview_b64 = encode_history_preview_b64(temp_filepath, max_dim=640, quality=68)
+
         # Save to history with extracted GPS coordinates and detection telemetry
         history_entry = {
             "id": file_uuid,
@@ -1663,6 +1729,8 @@ async def detect_image(
             "original_url": f"/uploads/{temp_filename}",
             "processed_url": result["processed_image_url"],
             "depth_map_url": result.get("depth_map_url"),
+            "processed_preview_base64": processed_preview_b64,
+            "original_preview_base64": original_preview_b64,
             "total_damage": result["total_damage"],
             "severity": result["severity"],
             "classes_detected": list(result["counts"].keys()),
@@ -1788,6 +1856,12 @@ def get_stats():
     total_class_instances = sum(class_counts.values()) or 1
     category_percentages = {k: round((v / total_class_instances) * 100, 1) for k, v in class_counts.items()}
 
+    # Keep recent_scans lightweight in /api/stats (strip base64 blobs)
+    recent_light = [
+        {k: v for k, v in h.items() if not k.endswith("_base64")}
+        for h in history[:10]
+    ]
+
     return {
         "success": True,
         "total_scans": total_scans,
@@ -1804,12 +1878,12 @@ def get_stats():
         "category_percentages": category_percentages,
         "pci": current_pci,
         "pci_status": pci_status,
-        "recent_scans": history[:10]
+        "recent_scans": recent_light
     }
 
 @app.get("/api/history")
 def get_history():
-    return load_history()
+    return annotate_history_media(load_history())
 
 @app.post("/api/history/clear")
 def clear_history():
