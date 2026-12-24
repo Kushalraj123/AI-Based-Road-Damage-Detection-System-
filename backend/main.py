@@ -17,11 +17,13 @@ import numpy as np
 import torch
 from PIL import Image, ExifTags
 
-# Optimize PyTorch CPU and OpenCV multi-threading for cloud container environments
+# Optimize PyTorch CPU and OpenCV multi-threading (respect env override if set)
 cpu_cores = os.cpu_count() or 2
+default_threads = max(1, min(6, cpu_cores))
+env_threads = int(os.getenv("TORCH_NUM_THREADS", str(default_threads)))
 if not torch.cuda.is_available():
-    torch.set_num_threads(max(1, min(2, cpu_cores)))
-cv2.setNumThreads(max(1, min(2, cpu_cores)))
+    torch.set_num_threads(max(1, min(cpu_cores, env_threads)))
+cv2.setNumThreads(max(1, min(cpu_cores, env_threads)))
 
 # Try loading YOLO from Ultralytics
 try:
@@ -921,14 +923,82 @@ def process_detection(image_path: str, model_id: str, conf_threshold: float) -> 
     }
 
 class DistressTracker:
-    def __init__(self, max_disappeared=5, min_appearance=1):
+    """
+    Motion-aware multi-object tracker for dashcam road damage videos.
+    Uses sparse Lucas-Kanade optical flow between frames so bounding boxes stay
+    locked onto moving potholes/cracks instead of freezing in place, and records
+    per-defect peak telemetry (confidence, best box, timestamps) for accurate audit logs.
+    """
+    def __init__(self, max_disappeared=3, min_appearance=2):
         self.next_id = 0
-        self.objects = {}  # id -> {box, class_name, conf, class_id, disappeared_count, appearance_count}
+        self.objects: Dict[int, Dict[str, Any]] = {}
+        self.all_tracks: Dict[int, Dict[str, Any]] = {}
         self.max_disappeared = max_disappeared
         self.min_appearance = min_appearance
         self.verified_ids = set()
 
-    def update(self, rects):
+    def predict_motion(self, prev_gray: Optional[np.ndarray], curr_gray: Optional[np.ndarray], img_w: int, img_h: int):
+        """Shift active bounding boxes using fast Lucas-Kanade optical flow + velocity fallback."""
+        if not self.objects:
+            return
+        use_flow = (prev_gray is not None and curr_gray is not None and prev_gray.shape == curr_gray.shape)
+        lk_params = dict(
+            winSize=(15, 15),
+            maxLevel=2,
+            criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 10, 0.03)
+        )
+
+        for oid in list(self.objects.keys()):
+            obj = self.objects[oid]
+            x1, y1, x2, y2 = obj["box"]
+            dx, dy = obj.get("vel", (0.0, 0.0))
+
+            if use_flow:
+                # Sample a small grid of tracking points inside the box
+                bw = max(4, x2 - x1)
+                bh = max(4, y2 - y1)
+                pad_x = max(2, int(bw * 0.12))
+                pad_y = max(2, int(bh * 0.12))
+                gx1, gy1 = max(0, int(x1 + pad_x)), max(0, int(y1 + pad_y))
+                gx2, gy2 = min(img_w - 1, int(x2 - pad_x)), min(img_h - 1, int(y2 - pad_y))
+                if gx2 > gx1 + 4 and gy2 > gy1 + 4:
+                    xs = np.linspace(gx1, gx2, 4, dtype=np.float32)
+                    ys = np.linspace(gy1, gy2, 4, dtype=np.float32)
+                    pts = np.array([[x, y] for y in ys for x in xs], dtype=np.float32).reshape(-1, 1, 2)
+                    try:
+                        next_pts, status, _ = cv2.calcOpticalFlowPyrLK(prev_gray, curr_gray, pts, None, **lk_params)
+                        if next_pts is not None and status is not None:
+                            valid_mask = status.reshape(-1) == 1
+                            if int(np.sum(valid_mask)) >= 3:
+                                deltas = (next_pts[valid_mask] - pts[valid_mask]).reshape(-1, 2)
+                                med_dx = float(np.median(deltas[:, 0]))
+                                med_dy = float(np.median(deltas[:, 1]))
+                                # Reject wild optical flow outliers (>25% of frame per step)
+                                if abs(med_dx) < img_w * 0.25 and abs(med_dy) < img_h * 0.25:
+                                    dx, dy = med_dx, med_dy
+                                    obj["vel"] = (0.6 * dx + 0.4 * obj["vel"][0], 0.6 * dy + 0.4 * obj["vel"][1])
+                    except Exception:
+                        pass
+
+            nx1 = int(round(x1 + dx))
+            ny1 = int(round(y1 + dy))
+            nx2 = int(round(x2 + dx))
+            ny2 = int(round(y2 + dy))
+
+            # If box has drifted almost entirely off-screen, drop it cleanly
+            cx = (nx1 + nx2) * 0.5
+            cy = (ny1 + ny2) * 0.5
+            if cx < -img_w * 0.05 or cx > img_w * 1.05 or cy < -img_h * 0.05 or cy > img_h * 1.05:
+                del self.objects[oid]
+                continue
+
+            nx1 = max(0, min(img_w - 2, nx1))
+            ny1 = max(0, min(img_h - 2, ny1))
+            nx2 = max(nx1 + 2, min(img_w - 1, nx2))
+            ny2 = max(ny1 + 2, min(img_h - 1, ny2))
+            obj["box"] = [nx1, ny1, nx2, ny2]
+
+    def update(self, rects, frame_sec: float = 0.0, img_w: int = 640, img_h: int = 480):
         # rects: list of [x1, y1, x2, y2, class_name, conf, class_id]
         if len(rects) == 0:
             for obj_id in list(self.objects.keys()):
@@ -939,37 +1009,78 @@ class DistressTracker:
 
         if len(self.objects) == 0:
             for r in rects:
-                self.register(r)
+                self.register(r, frame_sec)
             return self.get_active_objects()
 
         object_ids = list(self.objects.keys())
-        object_rects = [self.objects[oid]["box"] for oid in object_ids]
-        
+        frame_diag = float(np.hypot(img_w, img_h)) or 800.0
+
         matches = []
-        for i, obj_rect in enumerate(object_rects):
+        for i, oid in enumerate(object_ids):
+            obj = self.objects[oid]
+            obj_rect = obj["box"]
+            ocx = (obj_rect[0] + obj_rect[2]) * 0.5
+            ocy = (obj_rect[1] + obj_rect[3]) * 0.5
             for j, rect in enumerate(rects):
                 iou = self.calculate_iou(obj_rect, rect[:4])
-                if iou > 0.15:  # Matching IoU threshold
-                    matches.append((iou, object_ids[i], j))
+                rcx = (rect[0] + rect[2]) * 0.5
+                rcy = (rect[1] + rect[3]) * 0.5
+                dist_norm = float(np.hypot(ocx - rcx, ocy - rcy)) / frame_diag
+                same_cls = (obj["class_name"] == rect[4])
+
+                # Match by IoU or close spatial proximity (crucial for fast-moving dashcam footage)
+                if iou > 0.12 or (same_cls and dist_norm < 0.14) or dist_norm < 0.08:
+                    score = iou + (0.30 if same_cls else 0.0) + max(0.0, 0.25 - dist_norm)
+                    matches.append((score, oid, j))
 
         matches.sort(key=lambda x: x[0], reverse=True)
-        
+
         matched_objects = set()
         matched_rects = set()
-        
-        for iou, oid, rect_idx in matches:
+
+        for _, oid, rect_idx in matches:
             if oid in matched_objects or rect_idx in matched_rects:
                 continue
-            
-            self.objects[oid]["box"] = rects[rect_idx][:4]
-            self.objects[oid]["conf"] = rects[rect_idx][5]
-            self.objects[oid]["class_id"] = rects[rect_idx][6]
-            self.objects[oid]["disappeared_count"] = 0
-            self.objects[oid]["appearance_count"] += 1
-            
-            if self.objects[oid]["appearance_count"] >= self.min_appearance:
+
+            obj = self.objects[oid]
+            new_box = rects[rect_idx][:4]
+            old_box = obj["box"]
+
+            # Update velocity estimate and apply gentle EMA smoothing for rock-steady boxes
+            vx = ((new_box[0] + new_box[2]) - (old_box[0] + old_box[2])) * 0.5
+            vy = ((new_box[1] + new_box[3]) - (old_box[1] + old_box[3])) * 0.5
+            obj["vel"] = (0.5 * vx + 0.5 * obj["vel"][0], 0.5 * vy + 0.5 * obj["vel"][1])
+
+            smooth_box = [
+                int(round(0.72 * new_box[0] + 0.28 * old_box[0])),
+                int(round(0.72 * new_box[1] + 0.28 * old_box[1])),
+                int(round(0.72 * new_box[2] + 0.28 * old_box[2])),
+                int(round(0.72 * new_box[3] + 0.28 * old_box[3]))
+            ]
+
+            new_cls = rects[rect_idx][4]
+            new_conf = float(rects[rect_idx][5])
+            new_cls_id = rects[rect_idx][6]
+
+            obj["box"] = smooth_box
+            obj["conf"] = round(0.7 * new_conf + 0.3 * obj["conf"], 4)
+            obj["disappeared_count"] = 0
+            obj["appearance_count"] += 1
+            obj["last_seen_sec"] = frame_sec
+
+            if new_conf >= obj["max_conf"]:
+                obj["max_conf"] = new_conf
+                obj["class_name"] = new_cls
+                obj["class_id"] = new_cls_id
+                obj["best_box"] = list(new_box)
+                obj["best_frame_sec"] = frame_sec
+
+            if obj["appearance_count"] >= self.min_appearance:
                 self.verified_ids.add(oid)
-            
+
+            # Sync archive entry
+            self.all_tracks[oid] = dict(obj)
+
             matched_objects.add(oid)
             matched_rects.add(rect_idx)
 
@@ -981,19 +1092,28 @@ class DistressTracker:
 
         for idx, r in enumerate(rects):
             if idx not in matched_rects:
-                self.register(r)
+                self.register(r, frame_sec)
 
         return self.get_active_objects()
 
-    def register(self, rect):
-        self.objects[self.next_id] = {
-            "box": rect[:4],
+    def register(self, rect, frame_sec: float = 0.0):
+        track = {
+            "id": self.next_id,
+            "box": list(rect[:4]),
+            "best_box": list(rect[:4]),
             "class_name": rect[4],
-            "conf": rect[5],
+            "conf": float(rect[5]),
+            "max_conf": float(rect[5]),
             "class_id": rect[6],
+            "vel": (0.0, 0.0),
             "disappeared_count": 0,
-            "appearance_count": 1
+            "appearance_count": 1,
+            "first_seen_sec": frame_sec,
+            "last_seen_sec": frame_sec,
+            "best_frame_sec": frame_sec
         }
+        self.objects[self.next_id] = track
+        self.all_tracks[self.next_id] = dict(track)
         if self.min_appearance <= 1:
             self.verified_ids.add(self.next_id)
         self.next_id += 1
@@ -1004,40 +1124,104 @@ class DistressTracker:
         xB = min(boxA[2], boxB[2])
         yB = min(boxA[3], boxB[3])
         interArea = max(0, xB - xA) * max(0, yB - yA)
-        boxAArea = (boxA[2] - boxA[0]) * (boxA[3] - boxA[1])
-        boxBArea = (boxB[2] - boxB[0]) * (boxB[3] - boxB[1])
-        iou = interArea / float(boxAArea + boxBArea - interArea + 1e-6)
-        return iou
+        boxAArea = max(0, boxA[2] - boxA[0]) * max(0, boxA[3] - boxA[1])
+        boxBArea = max(0, boxB[2] - boxB[0]) * max(0, boxB[3] - boxB[1])
+        return interArea / float(boxAArea + boxBArea - interArea + 1e-6)
 
     def get_active_objects(self):
         active = []
         for oid, obj in self.objects.items():
-            if obj["appearance_count"] >= self.min_appearance and obj["disappeared_count"] == 0:
-                active.append((obj["box"], obj["class_name"], obj["conf"], obj["class_id"]))
+            # Draw verified tracks (allow 1 missed frame coasting smoothly via optical flow)
+            if obj["appearance_count"] >= self.min_appearance and obj["disappeared_count"] <= 1:
+                active.append((obj["box"], obj["class_name"], obj["conf"], obj["class_id"], oid))
         return active
 
+    def get_verified_detections(self, img_w: int, img_h: int) -> List[Dict[str, Any]]:
+        """Build structured per-defect telemetry for all verified unique tracked road defects."""
+        results = []
+        verified_list = [
+            self.all_tracks[oid]
+            for oid in sorted(self.verified_ids)
+            if oid in self.all_tracks
+        ]
+        # Sort highest confidence first
+        verified_list.sort(key=lambda t: t["max_conf"], reverse=True)
+
+        for idx, tr in enumerate(verified_list):
+            cls_name = tr["class_name"]
+            conf = round(float(tr["max_conf"]), 4)
+            best_box = tr["best_box"]
+            dims = estimate_damage_dimensions(best_box, cls_name, conf, img_w, img_h, image_bgr=None)
+            mats = calculate_detailed_materials(cls_name, dims, conf)
+
+            cls_l = cls_name.lower()
+            area_m2 = dims.get("area_m2", 0.10)
+            if ("pothole" in cls_l or "alligator" in cls_l) and (conf >= 0.40 or area_m2 >= 0.14):
+                sev = "High"
+            elif conf >= 0.25 or area_m2 >= 0.08:
+                sev = "Medium"
+            else:
+                sev = "Low"
+
+            results.append({
+                "id": f"video-track-{idx + 1}",
+                "track_id": int(tr["id"]),
+                "class_name": cls_name,
+                "class_id": int(tr["class_id"]),
+                "confidence": conf,
+                "box": best_box,
+                "severity": sev,
+                "dimensions": dims,
+                "materials": mats,
+                "estimated_cost": mats.get("cost_formatted", "₹2,100 INR"),
+                "cost_inr": mats.get("cost_inr", 2100),
+                "first_seen_sec": round(float(tr["first_seen_sec"]), 2),
+                "last_seen_sec": round(float(tr["last_seen_sec"]), 2),
+                "best_frame_sec": round(float(tr["best_frame_sec"]), 2),
+                "frame_count": int(tr["appearance_count"]),
+                "recommendation": (
+                    "Full-depth hot-mix asphalt patch with tack coat."
+                    if "pothole" in cls_l
+                    else "Mill and inlay with polymer-modified bitumen."
+                    if "alligator" in cls_l
+                    else "Hot-pour rubberized crack sealant application."
+                )
+            })
+        return results
+
 # Asynchronous Video Processor
-def video_processing_thread(task_id: str, input_path: str, model_id: str, conf_threshold: float):
+def video_processing_thread(task_id: str, input_path: str, model_id: str, conf_threshold: float, original_filename: Optional[str] = None):
+    cap = None
+    out = None
     try:
         video_tasks[task_id]["status"] = "processing"
-        
+        display_filename = original_filename or os.path.basename(input_path)
+
         cap = cv2.VideoCapture(input_path)
+        if not cap.isOpened():
+            raise RuntimeError("Could not open uploaded video file. Please upload a valid MP4, MOV, AVI, or WebM video.")
+
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        fps = cap.get(cv2.CAP_PROP_FPS)
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        
-        if fps <= 0:
+
+        if width <= 0 or height <= 0:
+            raise RuntimeError("Video stream has invalid frame dimensions.")
+
+        if fps <= 1.0 or fps > 120.0:
             fps = 24.0
         if total_frames <= 0:
             total_frames = 1
-            
+
+        duration_sec = round(total_frames / fps, 2) if total_frames > 1 else 0.0
         video_tasks[task_id]["total_frames"] = total_frames
-        video_tasks[task_id]["fps"] = fps
-        
-        # Optimize video resolution while preserving aspect ratio and fine road texture
+        video_tasks[task_id]["fps"] = round(fps, 1)
+        video_tasks[task_id]["duration_sec"] = duration_sec
+
+        # Preserve sharp display resolution up to 960px (while YOLO runs at 640px)
         max_dim = max(width, height)
-        target_max_dim = 640
+        target_max_dim = 960
         if max_dim > target_max_dim:
             scale_v = float(target_max_dim) / float(max_dim)
             out_w = int(round(width * scale_v))
@@ -1045,101 +1229,126 @@ def video_processing_thread(task_id: str, input_path: str, model_id: str, conf_t
         else:
             out_w = width
             out_h = height
-        # Ensure dimensions are even for MP4 encoder
-        out_w = out_w if out_w % 2 == 0 else out_w - 1
-        out_h = out_h if out_h % 2 == 0 else out_h - 1
-        
-        # Adaptive frame rate decimation: limit to ~10 FPS for fluid inspection while reducing frame count by 60%
-        target_fps = 10.0
-        skip_step = max(1, int(round(fps / target_fps))) if fps > 12.0 else 1
-        out_fps = round(fps / skip_step, 1)
-        
-        # Raw temporary video output setup
+        # Ensure even dimensions for H.264 YUV420p encoding
+        out_w = max(2, out_w - (out_w % 2))
+        out_h = max(2, out_h - (out_h % 2))
+
+        # Smooth 12 FPS output playback while keeping CPU processing responsive
+        target_fps = 12.0
+        skip_step = max(1, int(round(fps / target_fps))) if fps > 14.0 else 1
+        out_fps = round(fps / skip_step, 2)
+        est_out_frames = max(1, total_frames // skip_step)
+
+        # Output paths
         raw_output_filename = f"raw_{task_id}.mp4"
         raw_output_path = os.path.join(PROCESSED_DIR, raw_output_filename)
         final_output_filename = f"processed_{task_id}.mp4"
         final_output_path = os.path.join(PROCESSED_DIR, final_output_filename)
-        
+        thumb_filename = f"thumb_{task_id}.jpg"
+        thumb_path = os.path.join(PROCESSED_DIR, thumb_filename)
+
         fourcc = cv2.VideoWriter_fourcc(*'mp4v')
         out = cv2.VideoWriter(raw_output_path, fourcc, out_fps, (out_w, out_h))
-        
-        # Video uses the model chosen by the user (default: our fine-tuned model) at 640px
-        models_for_video = [(resolve_model_id(model_id), 640)]
+        if not out.isOpened():
+            raise RuntimeError("Failed to initialize video encoder for output stream.")
 
-        tracker = DistressTracker(max_disappeared=8, min_appearance=1)
+        # Resolve and verify model BEFORE starting frame loop so failures are reported clearly
+        resolved_model_id = resolve_model_id(model_id)
+        model = model_manager.get_model(resolved_model_id)
+        if model is None:
+            raise RuntimeError(f"Detection model '{resolved_model_id}' failed to load. Check weights and server logs.")
+
+        infer_device = 0 if torch.cuda.is_available() else "cpu"
+
+        # Respect user's confidence threshold cleanly (clamped to sane bounds)
+        video_conf_thresh = max(0.10, min(0.85, float(conf_threshold)))
+
+        # Dense inference: every 2nd output frame (~6 YOLO passes/sec) + optical flow on intermediate frames
+        # For short clips (<= 36 output frames), infer on every single frame for maximum precision
+        infer_interval = 1 if est_out_frames <= 36 else 2
+        est_infer_passes = max(1, est_out_frames // infer_interval)
+        min_appear = 2 if est_infer_passes >= 6 else 1
+
+        tracker = DistressTracker(max_disappeared=3, min_appearance=min_appear)
+
         frame_idx = 0
         written_frames = 0
         damage_types_set = set()
-        
-        # Dynamic confidence threshold: road videos experience motion blur and compression artifacts
-        video_conf_thresh = max(0.14, min(conf_threshold, 0.22))
-        
-        # Smart adaptive frame sampling: run YOLO inference every ~0.50 seconds
-        # DistressTracker tracks and interpolates existing boxes across intermediate frames with zero latency
-        infer_interval = max(5, int(round(out_fps * 0.50))) if total_frames > 15 else 1
-        cached_rects = []
-        
+        prev_gray = None
+        frame_area = float(out_w * out_h)
+
+        best_thumb_score = -1.0
+        best_thumb_frame = None
+        fallback_thumb_frame = None
+
         start_time = time.time()
-        
+
         with torch.inference_mode():
             while cap.isOpened():
                 ret, frame = cap.read()
                 if not ret:
                     break
-                
+
                 frame_idx += 1
-                if skip_step > 1 and (frame_idx % skip_step != 0):
+                if skip_step > 1 and ((frame_idx - 1) % skip_step != 0):
                     continue
-                
+
                 if frame.shape[1] != out_w or frame.shape[0] != out_h:
                     frame = cv2.resize(frame, (out_w, out_h), interpolation=cv2.INTER_AREA)
-                    
-                raw_rects = []
-                should_infer = (written_frames % infer_interval == 0)
-                
-                if should_infer:
-                    for mid, sz in models_for_video:
-                        m = model_manager.get_model(mid)
-                        if m is not None:
-                            try:
-                                results = m.predict(
-                                    frame,
-                                    imgsz=sz,
-                                    conf=video_conf_thresh,
-                                    iou=0.45,
-                                    verbose=False,
-                                    device="cpu",
-                                    max_det=20
-                                )
-                                if len(results) > 0:
-                                    for box in results[0].boxes:
-                                        xyxy = box.xyxy[0].cpu().numpy().tolist()
-                                        conf = float(box.conf[0].cpu().item())
-                                        cls_id = int(box.cls[0].cpu().item())
-                                        
-                                        raw_name = m.names.get(cls_id, str(cls_id)) if hasattr(m, "names") else str(cls_id)
-                                        cls_name = clean_class_name(raw_name, cls_id, mid)
-                                        
-                                        if conf < video_conf_thresh:
-                                            continue
-                                        
-                                        raw_rects.append([
-                                            int(round(xyxy[0])), int(round(xyxy[1])), int(round(xyxy[2])), int(round(xyxy[3])),
-                                            cls_name, conf, cls_id
-                                        ])
-                            except Exception as e:
-                                pass
 
-                    # Category-aware NMS deduplication for video frame
+                curr_gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                frame_sec = written_frames / out_fps if out_fps > 0 else 0.0
+
+                # Predict box motion from previous frame using optical flow
+                if prev_gray is not None:
+                    tracker.predict_motion(prev_gray, curr_gray, out_w, out_h)
+
+                should_infer = (written_frames % infer_interval == 0)
+
+                if should_infer:
+                    raw_rects = []
+                    results = model.predict(
+                        frame,
+                        imgsz=640,
+                        conf=video_conf_thresh,
+                        iou=0.45,
+                        verbose=False,
+                        device=infer_device,
+                        max_det=20
+                    )
+                    if len(results) > 0 and results[0].boxes is not None:
+                        for box in results[0].boxes:
+                            xyxy = box.xyxy[0].cpu().numpy().tolist()
+                            conf = float(box.conf[0].cpu().item())
+                            cls_id = int(box.cls[0].cpu().item())
+
+                            if conf < video_conf_thresh:
+                                continue
+
+                            x1 = max(0, min(out_w - 1, int(round(xyxy[0]))))
+                            y1 = max(0, min(out_h - 1, int(round(xyxy[1]))))
+                            x2 = max(0, min(out_w - 1, int(round(xyxy[2]))))
+                            y2 = max(0, min(out_h - 1, int(round(xyxy[3]))))
+                            b_area = max(0, x2 - x1) * max(0, y2 - y1)
+
+                            # Filter out tiny pixel noise (<0.12% of frame) and full-frame false positives (>68%)
+                            if b_area < frame_area * 0.0012 or b_area > frame_area * 0.68:
+                                continue
+
+                            raw_name = model.names.get(cls_id, str(cls_id)) if hasattr(model, "names") else str(cls_id)
+                            cls_name = clean_class_name(raw_name, cls_id, resolved_model_id)
+
+                            raw_rects.append([x1, y1, x2, y2, cls_name, conf, cls_id])
+
+                    # Category-aware NMS deduplication
                     raw_rects.sort(key=lambda x: x[5], reverse=True)
                     clean_frame_rects = []
                     for candidate in raw_rects:
                         cbox = candidate[:4]
                         dup = False
                         for kept in clean_frame_rects:
-                            kbox = kept[:4]
-                            iou = calculate_box_iou(cbox, kbox)
-                            if candidate[4] == kept[4] and iou > 0.20:
+                            iou = calculate_box_iou(cbox, kept[:4])
+                            if candidate[4] == kept[4] and iou > 0.25:
                                 dup = True
                                 break
                             elif iou > 0.60:
@@ -1147,90 +1356,157 @@ def video_processing_thread(task_id: str, input_path: str, model_id: str, conf_t
                                 break
                         if not dup:
                             clean_frame_rects.append(candidate)
-                    
-                    cached_rects = clean_frame_rects
+
+                    tracked_objects = tracker.update(clean_frame_rects, frame_sec=frame_sec, img_w=out_w, img_h=out_h)
                 else:
-                    # Reuse cached rects for intermediate frame
-                    clean_frame_rects = cached_rects
-                
-                # Update tracker and get active tracked objects
-                tracked_objects = tracker.update(clean_frame_rects)
-                
-                # Draw tracked objects
-                for box, class_name, conf, class_id in tracked_objects:
+                    # Intermediate frame: draw optical-flow-shifted active tracks (no frozen boxes!)
+                    tracked_objects = tracker.get_active_objects()
+
+                prev_gray = curr_gray
+
+                # Draw tracked bounding boxes cleanly on frame
+                frame_score = 0.0
+                for box, class_name, conf, class_id, oid in tracked_objects:
                     x1, y1, x2, y2 = box
                     color = CLASS_COLORS.get(class_name, (22, 115, 249))
                     draw_stylized_box(frame, x1, y1, x2, y2, class_name, conf, color)
                     damage_types_set.add(class_name)
-                    
+                    frame_score += conf
+
+                # Capture highest-value annotated keyframe for report thumbnail / video poster
+                if frame_score > best_thumb_score:
+                    best_thumb_score = frame_score
+                    best_thumb_frame = frame.copy()
+                if fallback_thumb_frame is None and written_frames >= max(0, est_out_frames // 4):
+                    fallback_thumb_frame = frame.copy()
+
                 out.write(frame)
                 written_frames += 1
-                
-                # Calculate metrics
+
+                # Calculate live progress metrics
                 elapsed = time.time() - start_time
-                current_fps = written_frames / elapsed if elapsed > 0 else 0
-                percent = min(98, int((frame_idx / total_frames) * 100))
-                
-                # Update task status
+                current_fps = written_frames / elapsed if elapsed > 0 else 0.0
+                percent = min(96, int((frame_idx / max(1, total_frames)) * 96))
+                remaining_out = max(0, est_out_frames - written_frames)
+                eta_sec = round(remaining_out / current_fps, 1) if current_fps > 0 else 0.0
+
                 video_tasks[task_id].update({
                     "current_frame": frame_idx,
+                    "written_frames": written_frames,
                     "progress_percent": percent,
                     "processing_fps": round(current_fps, 1),
-                    "eta_seconds": round((total_frames - frame_idx) / (current_fps * skip_step), 1) if current_fps > 0 else 0
+                    "eta_seconds": eta_sec,
+                    "live_defects": len(tracker.verified_ids)
                 })
-            
+
         cap.release()
+        cap = None
         out.release()
-        
+        out = None
+
+        if written_frames == 0:
+            raise RuntimeError("No readable video frames could be decoded from this file.")
+
+        # Save real annotated keyframe thumbnail
+        thumb_to_save = best_thumb_frame if best_thumb_frame is not None else fallback_thumb_frame
+        thumbnail_url = None
+        if thumb_to_save is not None:
+            cv2.imwrite(thumb_path, thumb_to_save, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+            thumbnail_url = f"/processed/{thumb_filename}"
+
         # Convert video to web-standard H.264 MP4 with faststart for instant browser streaming
+        video_tasks[task_id]["progress_percent"] = 97
         convert_success = convert_video_to_h264(raw_output_path, final_output_path)
         if convert_success and os.path.exists(raw_output_path) and raw_output_path != final_output_path:
             try:
                 os.remove(raw_output_path)
             except Exception:
                 pass
-        
-        # Calculate summary statistics
-        total_detections_count = len(tracker.verified_ids)
+
+        # Build REAL per-defect structured summary from verified tracker records
+        verified_detections = tracker.get_verified_detections(out_w, out_h)
+        total_detections_count = len(verified_detections)
+        counts: Dict[str, int] = {}
+        total_cost_inr = 0
+        for d in verified_detections:
+            c = d["class_name"]
+            counts[c] = counts.get(c, 0) + 1
+            damage_types_set.add(c)
+            total_cost_inr += int(d.get("cost_inr", 0))
+
         severity = "Clear"
         if total_detections_count > 0:
-            if total_detections_count > 8:
+            high_ct = sum(1 for d in verified_detections if d["severity"] == "High")
+            if high_ct >= 2 or total_detections_count >= 6:
                 severity = "High"
-            elif total_detections_count > 2:
+            elif high_ct >= 1 or total_detections_count >= 2:
                 severity = "Medium"
             else:
                 severity = "Low"
-                
-        # Register history entry
+
+        total_cost_formatted = f"₹{total_cost_inr:,} INR" if total_cost_inr > 0 else "₹0 INR"
+        actual_duration_sec = round(written_frames / out_fps, 2) if out_fps > 0 else duration_sec
+
+        # Register history entry with real filename, thumbnail, and detections
         history_entry = {
             "id": task_id,
             "type": "video",
             "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "model_id": model_id,
-            "filename": os.path.basename(input_path),
+            "model_id": resolved_model_id,
+            "filename": display_filename,
             "original_url": f"/uploads/{os.path.basename(input_path)}",
             "processed_url": f"/processed/{final_output_filename}",
+            "thumbnail_url": thumbnail_url,
+            "width": out_w,
+            "height": out_h,
+            "duration_sec": actual_duration_sec,
             "total_damage": total_detections_count,
             "severity": severity,
-            "classes_detected": list(damage_types_set)
+            "classes_detected": list(damage_types_set),
+            "detections": verified_detections,
+            "total_estimated_cost": total_cost_formatted
         }
         add_history_entry(history_entry)
-        
+
         video_tasks[task_id].update({
             "status": "completed",
             "progress_percent": 100,
+            "model_id": resolved_model_id,
             "processed_url": f"/processed/{final_output_filename}",
+            "thumbnail_url": thumbnail_url,
+            "width": out_w,
+            "height": out_h,
+            "out_fps": out_fps,
+            "duration_sec": actual_duration_sec,
             "total_damage": total_detections_count,
             "severity": severity,
-            "classes_detected": list(damage_types_set)
+            "classes_detected": list(damage_types_set),
+            "counts": counts,
+            "detections": verified_detections,
+            "total_estimated_cost_inr": total_cost_inr,
+            "total_estimated_cost": total_cost_formatted,
+            "live_defects": total_detections_count
         })
-        
+
     except Exception as e:
+        import traceback
+        traceback.print_exc()
         print(f"Error in video thread {task_id}: {e}")
         video_tasks[task_id].update({
             "status": "failed",
             "error": str(e)
         })
+    finally:
+        if cap is not None:
+            try:
+                cap.release()
+            except Exception:
+                pass
+        if out is not None:
+            try:
+                out.release()
+            except Exception:
+                pass
 
 # API Routes
 @app.get("/api/status")
@@ -1464,7 +1740,8 @@ async def detect_video(
             task_id,
             temp_filepath,
             model_id,
-            conf_threshold
+            conf_threshold,
+            file.filename
         )
         
         return {

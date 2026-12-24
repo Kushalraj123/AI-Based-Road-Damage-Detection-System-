@@ -99,8 +99,8 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
   const [threeDObjects, setThreeDObjects] = useState([]);
 
   // Model selection & speed
-  const [selectedModel, setSelectedModel] = useState('damage-ensemble');
-  const [confThreshold, setConfThreshold] = useState(0.25); // Default 25% for clean, accurate defect detection without false positives
+  const [selectedModel, setSelectedModel] = useState('rdd-india-finetuned');
+  const [confThreshold, setConfThreshold] = useState(0.22); // Balanced 22% threshold for accurate photo & dashcam video recall
   const [inferenceTimeMs, setInferenceTimeMs] = useState(null);
 
   // Track whether current result came from real backend API (so we don't double-draw boxes)
@@ -115,6 +115,49 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
   const [videoStatus, setVideoStatus] = useState('idle'); // 'idle' | 'pending' | 'processing' | 'completed' | 'failed'
   const [videoProgress, setVideoProgress] = useState(0);
   const [videoTaskId, setVideoTaskId] = useState(null);
+  const [videoViewMode, setVideoViewMode] = useState('processed'); // 'processed' | 'original'
+  const [videoStats, setVideoStats] = useState({
+    currentFrame: 0,
+    totalFrames: 0,
+    processingFps: 0,
+    etaSeconds: 0,
+    liveDefects: 0,
+    durationSec: 0,
+    width: null,
+    height: null,
+    thumbnailUrl: null
+  });
+  const videoPlayerRef = useRef(null);
+  const videoPollTimerRef = useRef(null);
+  const activeVideoTaskRef = useRef(null);
+
+  // Clean up any pending video poll timer on unmount
+  useEffect(() => {
+    return () => {
+      if (videoPollTimerRef.current) {
+        clearTimeout(videoPollTimerRef.current);
+      }
+      activeVideoTaskRef.current = null;
+    };
+  }, []);
+
+  const formatVideoTime = (seconds) => {
+    const s = Math.max(0, Number(seconds) || 0);
+    const mins = Math.floor(s / 60);
+    const rem = (s % 60).toFixed(1).padStart(4, '0');
+    return `${mins}:${rem}`;
+  };
+
+  const handleSeekVideoToDefect = (sec) => {
+    const targetSec = Math.max(0, Number(sec) || 0);
+    setVideoViewMode('processed');
+    if (videoPlayerRef.current) {
+      videoPlayerRef.current.currentTime = targetSec;
+      videoPlayerRef.current.play?.().catch(() => {});
+      videoPlayerRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    sounds.playBeep(880, 0.03);
+  };
 
 
 
@@ -360,16 +403,19 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
       filename: isVideoMode
         ? (selectedVideoFile?.name || 'dashcam_corridor_scan.mp4')
         : (selectedFile?.name || (selectedSample?.title ? `${selectedSample.title.toLowerCase().replace(/\s+/g, '_')}.jpg` : 'road_inspection_photo.jpg')),
-      modelId: selectedModel || 'damage-ensemble',
+      modelId: selectedModel || 'rdd-india-finetuned',
       originalUrl: isVideoMode ? (videoPreviewUrl || processedVideoUrl) : resolvedOriginalImg,
       processedUrl: isVideoMode ? (processedVideoUrl || videoPreviewUrl) : resolvedProcessedImg,
       depthMapUrl: depthMapBase64 || depthMapUrl || null,
       videoUrl: isVideoMode ? (processedVideoUrl || videoPreviewUrl) : null,
-      image: resolvedProcessedImg,
+      fallbackImageUrl: isVideoMode ? (videoStats.thumbnailUrl || '/images/pothole_survey.jpg') : resolvedProcessedImg,
+      image: isVideoMode ? (videoStats.thumbnailUrl || '/images/pothole_survey.jpg') : resolvedProcessedImg,
       inferenceTimeMs: inferenceTimeMs || 118.4,
-      imageDimensions: (detectionResult.backendImageWidth && detectionResult.backendImageHeight)
-        ? `${detectionResult.backendImageWidth} × ${detectionResult.backendImageHeight} px`
-        : `${imageNaturalSize.width || 1280} × ${imageNaturalSize.height || 720} px`,
+      imageDimensions: isVideoMode && videoStats.width && videoStats.height
+        ? `${videoStats.width} × ${videoStats.height} px (${videoStats.durationSec || 0}s H.264)`
+        : (detectionResult.backendImageWidth && detectionResult.backendImageHeight)
+          ? `${detectionResult.backendImageWidth} × ${detectionResult.backendImageHeight} px`
+          : `${imageNaturalSize.width || 1280} × ${imageNaturalSize.height || 720} px`,
       classesDetected: [...new Set((formattedDetections || []).map(d => d.class_name || d.type).filter(Boolean))],
       materialsManifest: {
         hotMixAsphalt: `${Math.max(2.5, parseFloat(totalHotMix.toFixed(1)))} kg`,
@@ -416,43 +462,79 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
     e.preventDefault();
     const file = e.dataTransfer ? e.dataTransfer.files[0] : e.target.files[0];
     if (file) {
+      if (e.target && e.target.value) {
+        e.target.value = '';
+      }
       const url = URL.createObjectURL(file);
       setSelectedVideoFile(file);
       setVideoPreviewUrl(url);
       setProcessedVideoUrl(null);
+      setVideoViewMode('processed');
       startVideoProcessing(file);
     }
   };
 
-  const startVideoProcessing = async (file) => {
+  const startVideoProcessing = async (file, modelOverride = null, confOverride = null) => {
+    if (!file) return;
+    if (videoPollTimerRef.current) {
+      clearTimeout(videoPollTimerRef.current);
+      videoPollTimerRef.current = null;
+    }
+    activeVideoTaskRef.current = null;
+
     setVideoStatus('pending');
     setVideoProgress(0);
     setVideoTaskId(null);
     setProcessedVideoUrl(null);
+    setVideoViewMode('processed');
     setScanError(null);
+    setScanComplete(false);
     setIsBackendResult(false);
-
+    setVideoStats({
+      currentFrame: 0,
+      totalFrames: 0,
+      processingFps: 0,
+      etaSeconds: 0,
+      liveDefects: 0,
+      durationSec: 0,
+      width: null,
+      height: null,
+      thumbnailUrl: null
+    });
     setDetectionGpsLocation({ loading: false, source: 'none' });
+
+    const effectiveModel = modelOverride || selectedModel || 'rdd-india-finetuned';
+    const effectiveConf = confOverride != null ? confOverride : confThreshold;
 
     const formData = new FormData();
     formData.append('file', file);
-    formData.append('model_id', selectedModel);
-    formData.append('conf_threshold', confThreshold);
+    formData.append('model_id', effectiveModel);
+    formData.append('conf_threshold', String(effectiveConf));
 
     try {
-      const res = await apiFetch(`${BACKEND_URL}/api/detect-video`, {
+      const base = getBackendUrl();
+      const res = await apiFetch(`${base}/api/detect-video`, {
         method: 'POST',
         body: formData
       });
       if (!res.ok) {
-        const errJson = await res.json();
-        throw new Error(errJson.detail || 'Video detection queue failed');
+        let errDetail = 'Video detection queue failed';
+        try {
+          const errJson = await res.json();
+          errDetail = errJson.detail || errDetail;
+        } catch {
+          // ignore json parse failure
+        }
+        throw new Error(errDetail);
       }
       const data = await res.json();
       if (data.success && data.task_id) {
+        activeVideoTaskRef.current = data.task_id;
         setVideoTaskId(data.task_id);
         setVideoStatus('processing');
         pollVideoStatus(data.task_id);
+      } else {
+        throw new Error('Backend did not return a valid video task ID.');
       }
     } catch (err) {
       console.error(err);
@@ -462,82 +544,120 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
   };
 
   const pollVideoStatus = (taskId) => {
+    let consecutiveErrors = 0;
+
     const poll = async () => {
+      if (activeVideoTaskRef.current !== taskId) return;
       try {
-        const res = await apiFetch(`${BACKEND_URL}/api/video-status/${taskId}`);
-        if (!res.ok) {
-          throw new Error('Failed to fetch video status');
+        const base = getBackendUrl();
+        const res = await apiFetch(`${base}/api/video-status/${taskId}`);
+        if (res.status === 404) {
+          setScanError('Video processing job expired on the backend. Please click Re-Analyze to process again.');
+          setVideoStatus('failed');
+          return;
         }
+        if (!res.ok) {
+          throw new Error(`Status check returned HTTP ${res.status}`);
+        }
+        consecutiveErrors = 0;
         const data = await res.json();
+        if (activeVideoTaskRef.current !== taskId) return;
+
         setVideoProgress(data.progress_percent || 0);
         setVideoStatus(data.status);
+        setVideoStats((prev) => ({
+          ...prev,
+          currentFrame: data.current_frame ?? prev.currentFrame,
+          totalFrames: data.total_frames ?? prev.totalFrames,
+          processingFps: data.processing_fps ?? prev.processingFps,
+          etaSeconds: data.eta_seconds ?? prev.etaSeconds,
+          liveDefects: data.live_defects ?? prev.liveDefects,
+          durationSec: data.duration_sec ?? prev.durationSec,
+          width: data.width ?? prev.width,
+          height: data.height ?? prev.height,
+          thumbnailUrl: data.thumbnail_url ? `${base}${data.thumbnail_url}?t=${Date.now()}` : prev.thumbnailUrl
+        }));
 
         if (data.status === 'completed') {
-          const fullVideoUrl = `${BACKEND_URL}${data.processed_url}`;
+          const cacheBust = `?t=${Date.now()}`;
+          const fullVideoUrl = `${base}${data.processed_url}${cacheBust}`;
           setProcessedVideoUrl(fullVideoUrl);
+          setVideoViewMode('processed');
 
-          const classes = (data.classes_detected && data.classes_detected.length > 0)
-            ? data.classes_detected
-            : (data.total_damage > 0 ? ['Pothole'] : []);
-
-          const totalCount = Math.max(classes.length, data.total_damage || 0);
-          const mockDetections = Array.from({ length: totalCount }, (_, idx) => {
-            const cls = classes[idx % classes.length] || 'Pothole';
+          // Use REAL tracked detections returned by the backend (never fabricate fake items)
+          const rawBackendDets = Array.isArray(data.detections) ? data.detections : [];
+          const mappedVideoDetections = rawBackendDets.map((det, idx) => {
+            const cls = det.class_name || 'Road Distress';
+            const dims = det.dimensions || {};
+            const mat = det.materials || calculateMaterials(det);
             return {
-              id: `video-det-${idx + 1}`,
+              ...det,
+              id: det.id || `video-track-${idx + 1}`,
               class_name: cls,
-              confidence: parseFloat((0.85 - (idx * 0.03 % 0.15)).toFixed(2)),
-              severity: data.severity || (totalCount > 6 ? 'High' : totalCount > 0 ? 'Medium' : 'Low'),
-              dimensions: {
-                length_cm: cls.toLowerCase().includes('crack') ? 75 + idx * 5 : 35 + idx * 3,
-                width_cm: cls.toLowerCase().includes('crack') ? 2.5 : 28 + idx * 2,
-                depth_cm: cls.toLowerCase().includes('pothole') || cls.toLowerCase().includes('d40') ? parseFloat((5.2 + (idx * 0.4 % 2.0)).toFixed(1)) : 1.2,
-                area_m2: cls.toLowerCase().includes('crack') ? 0.02 : 0.11
-              },
-              recommendation: cls.toLowerCase().includes('pothole') || cls.toLowerCase().includes('d40')
-                ? 'Full-depth hot-mix patching required.'
-                : 'Joint/crack polymer-modified sealant sealing recommended.'
+              confidence: det.confidence ?? 0.5,
+              severity: det.severity || 'Medium',
+              dimensions: dims,
+              materials: mat,
+              estimated_cost: det.estimated_cost || mat.cost_formatted || '₹0 INR',
+              recommendation: det.recommendation || (
+                cls.toLowerCase().includes('pothole')
+                  ? 'Full-depth hot-mix asphalt patch with tack coat.'
+                  : cls.toLowerCase().includes('alligator')
+                    ? 'Mill and inlay with polymer-modified bitumen.'
+                    : 'Hot-pour rubberized crack sealant application.'
+              )
             };
           });
 
-          const distressCount = data.total_damage ?? mockDetections.length;
-          const severityVal = data.severity && data.severity !== 'Clear'
-            ? data.severity
-            : (distressCount > 6 ? 'High' : distressCount > 0 ? 'Medium' : 'Clear');
+          const distressCount = data.total_damage ?? mappedVideoDetections.length;
+          const severityVal = data.severity || (distressCount >= 6 ? 'High' : distressCount >= 2 ? 'Medium' : distressCount > 0 ? 'Low' : 'Clear');
+          const maxConf = mappedVideoDetections.length > 0 ? Math.max(...mappedVideoDetections.map((d) => d.confidence || 0)) : 0;
+          const pciScore = distressCount === 0
+            ? 100
+            : Math.max(15, Math.min(92, Math.round(100 - (distressCount * 7) - (maxConf * 20))));
+
+          const calcCostTotal = mappedVideoDetections.reduce((acc, d) => {
+            const c = d.cost_inr || d.materials?.cost_inr || parseInt(String(d.estimated_cost || '0').replace(/[^0-9]/g, ''), 10) || 0;
+            return acc + c;
+          }, 0);
+          const formattedTotalCost = data.total_estimated_cost || (calcCostTotal > 0 ? `₹${calcCostTotal.toLocaleString('en-IN')} INR` : '₹0 INR');
 
           setDetectionResult({
             severity: severityVal,
-            pciScore: severityVal === 'High' ? 42 : severityVal === 'Medium' ? 68 : distressCount > 0 ? 74 : 95,
+            pciScore,
             repairPriority: severityVal === 'High'
               ? 'P1 — Immediate Hot-Mix Asphalt Patch (24h)'
               : (severityVal === 'Medium' || distressCount > 0)
                 ? 'P2 — Scheduled Maintenance (7 Days)'
-                : 'P3 — Routine Monitoring',
-            estimatedCost: severityVal === 'High'
-              ? `₹${(distressCount * 2600 + 1500).toLocaleString('en-IN')} INR`
-              : distressCount > 0
-                ? `₹${(distressCount * 1800 + 950).toLocaleString('en-IN')} INR`
-                : '₹0 INR',
-            distressCount: distressCount,
-            detections: mockDetections,
+                : 'No distress detected',
+            estimatedCost: formattedTotalCost,
+            distressCount,
+            detections: mappedVideoDetections,
             location: 'Video Inspection Stream',
-            backendImageWidth: null,
-            backendImageHeight: null
+            backendImageWidth: data.width || null,
+            backendImageHeight: data.height || null
           });
           setIsBackendResult(true);
+          setScanComplete(true);
           setDetectionGpsLocation({ loading: false, source: 'none' });
           sounds.playLockOn();
         } else if (data.status === 'failed') {
           setScanError(`Video processing failed: ${data.error || 'Unknown error'}`);
         } else {
-          setTimeout(poll, 700);
+          videoPollTimerRef.current = setTimeout(poll, 600);
         }
       } catch (err) {
-        console.error(err);
-        setTimeout(poll, 2000);
+        console.error('Video status poll error:', err);
+        consecutiveErrors += 1;
+        if (consecutiveErrors >= 5) {
+          setScanError(`Lost connection to backend while processing video (${err.message}).`);
+          setVideoStatus('failed');
+          return;
+        }
+        videoPollTimerRef.current = setTimeout(poll, 1800);
       }
     };
-    setTimeout(poll, 400);
+    videoPollTimerRef.current = setTimeout(poll, 400);
   };
 
   const runVideoScanPreset = () => {
@@ -627,12 +747,29 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
     setShowHeatmap(false);
 
     // Reset video states
+    if (videoPollTimerRef.current) {
+      clearTimeout(videoPollTimerRef.current);
+      videoPollTimerRef.current = null;
+    }
+    activeVideoTaskRef.current = null;
     setSelectedVideoFile(null);
     setVideoPreviewUrl(null);
     setProcessedVideoUrl(null);
     setVideoStatus('idle');
     setVideoProgress(0);
     setVideoTaskId(null);
+    setVideoViewMode('processed');
+    setVideoStats({
+      currentFrame: 0,
+      totalFrames: 0,
+      processingFps: 0,
+      etaSeconds: 0,
+      liveDefects: 0,
+      durationSec: 0,
+      width: null,
+      height: null,
+      thumbnailUrl: null
+    });
 
     // Reset Live states
     setIsLiveDetecting(false);
@@ -1322,9 +1459,12 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
             <select
               value={selectedModel}
               onChange={(e) => {
-                setSelectedModel(e.target.value);
-                if (selectedFile) {
+                const nextModel = e.target.value;
+                setSelectedModel(nextModel);
+                if (activeInputTab === 'image' && selectedFile) {
                   runScanProcess(imagePreviewUrl, null, selectedFile);
+                } else if (activeInputTab === 'video' && selectedVideoFile && videoStatus !== 'processing' && videoStatus !== 'pending') {
+                  startVideoProcessing(selectedVideoFile, nextModel, confThreshold);
                 }
               }}
               style={{
@@ -1336,7 +1476,7 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
                 fontSize: '0.85rem'
               }}
             >
-              <option value="damage-ensemble">✨ RoadVision AI Ensemble Fusion (Complete Distress & Base Failure)</option>
+              <option value="rdd-india-finetuned">✨ RoadVision RDD-India (YOLOv8s Fine-Tuned)</option>
               <option value="damage-yolo12s">🧠 RDD2022 YOLOv12s (Alligator & Structural Distress)</option>
               <option value="damage-yolov8">⚡ YOLOv8 Road Damage Pro (Potholes & Cracks)</option>
               <option value="pothole-yolov8">🎯 YOLOv8 Pothole Specialist</option>
@@ -1819,9 +1959,43 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
                 })}
               </div>
             ) : (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', background: 'var(--bg-canvas)', padding: '0.35rem 0.75rem', borderRadius: '8px', fontSize: '0.8rem', color: 'var(--accent-indigo)', fontWeight: 700 }}>
-                <VideoIcon size={14} />
-                <span>Dashcam Video Stream Mode</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', gap: '0.35rem', background: 'var(--bg-canvas)', padding: '0.25rem', borderRadius: '8px' }}>
+                  {[
+                    { id: 'processed', label: 'AI Analyzed Video', icon: Scan },
+                    { id: 'original', label: 'Raw Original', icon: Eye }
+                  ].map((m) => {
+                    const Icon = m.icon;
+                    const isSel = videoViewMode === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        disabled={m.id === 'processed' && !processedVideoUrl}
+                        onClick={() => {
+                          sounds.playBeep(800, 0.02);
+                          setVideoViewMode(m.id);
+                        }}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '0.35rem',
+                          padding: '0.35rem 0.65rem',
+                          borderRadius: '6px',
+                          background: isSel ? 'var(--bg-surface-elevated)' : 'transparent',
+                          border: isSel ? '1px solid var(--border-glass)' : 'none',
+                          color: isSel ? 'var(--accent-cyan)' : 'var(--text-tertiary)',
+                          fontSize: '0.78rem',
+                          fontWeight: 600,
+                          cursor: (m.id === 'processed' && !processedVideoUrl) ? 'not-allowed' : 'pointer',
+                          opacity: (m.id === 'processed' && !processedVideoUrl) ? 0.5 : 1
+                        }}
+                      >
+                        <Icon size={14} />
+                        <span>{m.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             )}
 
@@ -1859,7 +2033,34 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
                 </button>
               </div>
             ) : (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                {selectedVideoFile && (
+                  <button
+                    disabled={videoStatus === 'pending' || videoStatus === 'processing'}
+                    onClick={() => {
+                      sounds.playLaserScan();
+                      startVideoProcessing(selectedVideoFile, selectedModel, confThreshold);
+                    }}
+                    className="btn btn-secondary"
+                    style={{ padding: '0.38rem 0.8rem', fontSize: '0.78rem', gap: '0.35rem' }}
+                  >
+                    <RefreshCw size={13} className={(videoStatus === 'pending' || videoStatus === 'processing') ? 'animate-spin' : ''} />
+                    <span>Re-Analyze</span>
+                  </button>
+                )}
+                {processedVideoUrl && videoStatus === 'completed' && (
+                  <a
+                    href={processedVideoUrl}
+                    download={`analyzed_${selectedVideoFile?.name || 'dashcam.mp4'}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="btn btn-secondary"
+                    style={{ padding: '0.38rem 0.8rem', fontSize: '0.78rem', gap: '0.35rem', textDecoration: 'none' }}
+                  >
+                    <Download size={13} />
+                    <span>Download MP4</span>
+                  </a>
+                )}
                 {videoStatus === 'pending' && <span className="badge badge-medium">Queued</span>}
                 {videoStatus === 'processing' && <span className="badge badge-high" style={{ background: 'var(--accent-indigo)', borderColor: 'var(--accent-indigo)' }}>Processing {videoProgress}%</span>}
                 {videoStatus === 'completed' && <span className="badge badge-clear">Completed</span>}
@@ -1905,15 +2106,63 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
               ) : (
                 <div style={{ width: '100%', height: '100%', minHeight: '460px', display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'relative' }}>
                   <video
-                    key={processedVideoUrl || videoPreviewUrl}
-                    src={processedVideoUrl || videoPreviewUrl}
-                    controls={!!processedVideoUrl}
-                    autoPlay
+                    ref={videoPlayerRef}
+                    key={videoViewMode === 'original' ? videoPreviewUrl : (processedVideoUrl || videoPreviewUrl)}
+                    src={videoViewMode === 'original' ? videoPreviewUrl : (processedVideoUrl || videoPreviewUrl)}
+                    poster={videoViewMode === 'processed' ? (videoStats.thumbnailUrl || undefined) : undefined}
+                    controls={videoStatus === 'completed' || videoStatus === 'failed' || videoViewMode === 'original'}
+                    autoPlay={videoStatus === 'completed'}
                     loop
                     muted
                     playsInline
-                    style={{ width: '100%', height: '100%', maxHeight: '520px', objectFit: 'contain', display: 'block' }}
+                    style={{ width: '100%', height: '100%', maxHeight: '540px', objectFit: 'contain', display: 'block' }}
                   />
+
+                  {/* Video Telemetry Pill when completed */}
+                  {videoStatus === 'completed' && (
+                    <div
+                      style={{
+                        position: 'absolute',
+                        top: '12px',
+                        left: '12px',
+                        display: 'flex',
+                        gap: '0.45rem',
+                        alignItems: 'center',
+                        pointerEvents: 'none',
+                        zIndex: 15
+                      }}
+                    >
+                      <span
+                        style={{
+                          background: 'rgba(9, 13, 22, 0.82)',
+                          border: '1px solid rgba(6, 182, 212, 0.45)',
+                          color: 'var(--accent-cyan)',
+                          padding: '0.25rem 0.6rem',
+                          borderRadius: '6px',
+                          fontSize: '0.7rem',
+                          fontFamily: 'var(--font-mono)',
+                          fontWeight: 700
+                        }}
+                      >
+                        {videoViewMode === 'original' ? 'RAW DASHCAM' : 'OPTICAL-FLOW AI TRACKING'}
+                      </span>
+                      {videoStats.width && videoStats.height && (
+                        <span
+                          style={{
+                            background: 'rgba(9, 13, 22, 0.82)',
+                            border: '1px solid rgba(255, 255, 255, 0.14)',
+                            color: '#cbd5e1',
+                            padding: '0.25rem 0.6rem',
+                            borderRadius: '6px',
+                            fontSize: '0.7rem',
+                            fontFamily: 'var(--font-mono)'
+                          }}
+                        >
+                          {videoStats.width}×{videoStats.height} • {videoStats.durationSec || 0}s
+                        </span>
+                      )}
+                    </div>
+                  )}
 
                   {/* Video Processing Overlay */}
                   {(videoStatus === 'pending' || videoStatus === 'processing') && (
@@ -1921,7 +2170,7 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
                       style={{
                         position: 'absolute',
                         inset: 0,
-                        background: 'rgba(7, 10, 18, 0.85)',
+                        background: 'rgba(7, 10, 18, 0.88)',
                         backdropFilter: 'blur(4px)',
                         display: 'flex',
                         flexDirection: 'column',
@@ -1931,7 +2180,7 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
                       }}
                     >
                       <div className="scan-line" />
-                      <div style={{ textAlign: 'center', maxWidth: '360px', padding: '1.5rem' }}>
+                      <div style={{ textAlign: 'center', maxWidth: '400px', width: '90%', padding: '1.5rem' }}>
                         <div
                           style={{
                             width: '64px',
@@ -1950,23 +2199,39 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
                         >
                           <VideoIcon size={32} />
                         </div>
-                        <h3 style={{ fontSize: '1.25rem', marginBottom: '0.5rem', color: '#ffffff' }}>
-                          {videoStatus === 'pending' ? 'Queuing Video for AI analysis…' : 'AI is processing video frames…'}
+                        <h3 style={{ fontSize: '1.2rem', marginBottom: '0.45rem', color: '#ffffff' }}>
+                          {videoStatus === 'pending' ? 'Uploading & Queuing Video…' : (videoProgress >= 97 ? 'Encoding H.264 Stream…' : 'Analyzing Road Frames with Optical-Flow Tracking…')}
                         </h3>
-                        <div style={{ fontSize: '0.85rem', color: 'var(--accent-indigo)', fontWeight: 600, marginBottom: '0.75rem' }}>
-                          Frame-by-Frame Batch: {videoProgress}%
+                        <div style={{ fontSize: '0.85rem', color: 'var(--accent-cyan)', fontWeight: 700, fontFamily: 'var(--font-mono)', marginBottom: '0.75rem' }}>
+                          {videoProgress}% {videoStats.totalFrames > 0 ? `• Frame ${videoStats.currentFrame} / ${videoStats.totalFrames}` : ''}
                         </div>
 
                         {/* Progress Bar */}
-                        <div style={{ width: '100%', height: '6px', background: 'rgba(255,255,255,0.1)', borderRadius: '9999px', overflow: 'hidden' }}>
+                        <div style={{ width: '100%', height: '7px', background: 'rgba(255,255,255,0.12)', borderRadius: '9999px', overflow: 'hidden', marginBottom: '0.85rem' }}>
                           <div
                             style={{
                               width: `${videoProgress}%`,
                               height: '100%',
-                              background: '#2563EB',
+                              background: 'linear-gradient(90deg, #06b6d4, #6366f1)',
                               transition: 'width 0.3s ease'
                             }}
                           />
+                        </div>
+
+                        {/* Live Telemetry Counters */}
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.5rem', fontSize: '0.72rem', fontFamily: 'var(--font-mono)' }}>
+                          <div style={{ background: 'rgba(255,255,255,0.05)', padding: '0.45rem', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.08)' }}>
+                            <div style={{ color: '#94a3b8', fontSize: '0.6rem' }}>SPEED</div>
+                            <div style={{ color: '#fff', fontWeight: 700 }}>{videoStats.processingFps || 0} FPS</div>
+                          </div>
+                          <div style={{ background: 'rgba(255,255,255,0.05)', padding: '0.45rem', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.08)' }}>
+                            <div style={{ color: '#94a3b8', fontSize: '0.6rem' }}>DEFECTS</div>
+                            <div style={{ color: '#06b6d4', fontWeight: 700 }}>{videoStats.liveDefects || 0} Found</div>
+                          </div>
+                          <div style={{ background: 'rgba(255,255,255,0.05)', padding: '0.45rem', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.08)' }}>
+                            <div style={{ color: '#94a3b8', fontSize: '0.6rem' }}>ETA</div>
+                            <div style={{ color: '#fff', fontWeight: 700 }}>{videoStats.etaSeconds > 0 ? `${videoStats.etaSeconds}s` : '…'}</div>
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -2884,64 +3149,6 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
               <span className="mono-tag" style={{ color: 'var(--accent-cyan)' }}>{detectionResult.detections.length} ITEMS</span>
             </div>
 
-            <div className="detection-result-actions">
-              <button
-                className="detection-result-action detection-result-action-analysis"
-                onClick={() => {
-                  sounds.playBeep(920, 0.04);
-                  setShowDeepDimensionModal(true);
-                }}
-              >
-                <Activity size={16} />
-                <span>Deep Dimensional Analysis</span>
-              </button>
-
-              <button
-                className="detection-result-action detection-result-action-map"
-                disabled={!detectionGpsLocation?.coords}
-                title={!detectionGpsLocation?.coords ? 'Photo or device location is required to sync an incident to the map.' : undefined}
-                onClick={() => {
-                  sounds.playBeep(900, 0.04);
-                  const isVideo = activeInputTab === 'video' || !!processedVideoUrl || !!videoPreviewUrl;
-                  const incident = {
-                    id: `gis-sync-${Date.now().toString().slice(-4)}`,
-                    coordinates: detectionGpsLocation?.coords
-                      ? [detectionGpsLocation.coords.lat, detectionGpsLocation.coords.lng]
-                      : null,
-                    street: detectionGpsLocation?.source === 'device'
-                      ? `Device location (not from the photo): ${detectionGpsLocation.address}`
-                      : detectionGpsLocation?.address || 'Location unavailable',
-                    type: detectionResult.detections?.[0]?.class_name || selectedSample?.title || 'Pothole (D40)',
-                    severity: detectionResult.severity || 'Unknown',
-                    confidence: detectionResult.detections?.[0]?.confidence
-                      ? `${Math.round(detectionResult.detections[0].confidence * 100)}%`
-                      : null,
-                    date: new Date().toISOString().replace('T', ' ').slice(0, 16),
-                    inspectorUnit: isVideo ? 'Surveyor Dashcam Telemetry Sync' : 'AI Live Telemetry Sync',
-                    status: 'Synced from Detection Studio',
-                    mediaType: isVideo ? 'video' : 'image',
-                    videoUrl: isVideo ? (processedVideoUrl || videoPreviewUrl) : null,
-                    image: displayImgSrc || selectedSample?.image || '/images/pothole_real.jpg',
-                    detections: detectionResult.detections || []
-                  };
-                  if (typeof onPushToMap === 'function') {
-                    onPushToMap(incident);
-                  }
-                }}
-              >
-                <MapPin size={15} />
-                <span>Sync to GIS Map</span>
-              </button>
-
-              <button
-                className="detection-result-action detection-result-action-export"
-                onClick={handleExportAudit}
-              >
-                <Download size={15} />
-                <span>Export Audit</span>
-              </button>
-            </div>
-
             {detectionResult.detections.length === 0 ? (
               <div style={{ textAlign: 'center', padding: '1.5rem 0', color: 'var(--severity-clear)' }}>
                 <CheckCircle2 size={32} style={{ margin: '0 auto 0.5rem auto' }} />
@@ -2978,6 +3185,30 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
                           <div style={{ fontSize: '0.68rem', color: sevColor, fontWeight: 600, marginTop: '0.1rem' }}>
                             {det.severity} Risk
                           </div>
+                          {activeInputTab === 'video' && det.best_frame_sec != null && (
+                            <button
+                              type="button"
+                              onClick={() => handleSeekVideoToDefect(det.best_frame_sec)}
+                              style={{
+                                marginTop: '0.35rem',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '0.3rem',
+                                padding: '0.2rem 0.5rem',
+                                borderRadius: '5px',
+                                background: 'rgba(6, 182, 212, 0.14)',
+                                border: '1px solid rgba(6, 182, 212, 0.38)',
+                                color: 'var(--accent-cyan)',
+                                fontSize: '0.66rem',
+                                fontFamily: 'var(--font-mono)',
+                                fontWeight: 700,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              <span>▶ Jump to {formatVideoTime(det.best_frame_sec)}</span>
+                              {det.frame_count > 1 && <span style={{ opacity: 0.8 }}>({det.frame_count}f)</span>}
+                            </button>
+                          )}
                           {det.severity === 'Low' && (
                             <div style={{ fontSize: '0.62rem', color: 'var(--text-tertiary)', marginTop: '0.2rem', lineHeight: 1.35 }}>
                               Based only on what the model detected. It can miss damage.
@@ -3093,6 +3324,64 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
                 })}
               </div>
             )}
+
+            <div className="detection-result-actions">
+              <button
+                className="detection-result-action detection-result-action-analysis"
+                onClick={() => {
+                  sounds.playBeep(920, 0.04);
+                  setShowDeepDimensionModal(true);
+                }}
+              >
+                <Activity size={16} />
+                <span>Deep Dimensional Analysis</span>
+              </button>
+
+              <button
+                className="detection-result-action detection-result-action-map"
+                disabled={!detectionGpsLocation?.coords}
+                title={!detectionGpsLocation?.coords ? 'Photo or device location is required to sync an incident to the map.' : undefined}
+                onClick={() => {
+                  sounds.playBeep(900, 0.04);
+                  const isVideo = activeInputTab === 'video' || !!processedVideoUrl || !!videoPreviewUrl;
+                  const incident = {
+                    id: `gis-sync-${Date.now().toString().slice(-4)}`,
+                    coordinates: detectionGpsLocation?.coords
+                      ? [detectionGpsLocation.coords.lat, detectionGpsLocation.coords.lng]
+                      : null,
+                    street: detectionGpsLocation?.source === 'device'
+                      ? `Device location (not from the photo): ${detectionGpsLocation.address}`
+                      : detectionGpsLocation?.address || 'Location unavailable',
+                    type: detectionResult.detections?.[0]?.class_name || selectedSample?.title || 'Pothole (D40)',
+                    severity: detectionResult.severity || 'Unknown',
+                    confidence: detectionResult.detections?.[0]?.confidence
+                      ? `${Math.round(detectionResult.detections[0].confidence * 100)}%`
+                      : null,
+                    date: new Date().toISOString().replace('T', ' ').slice(0, 16),
+                    inspectorUnit: isVideo ? 'Surveyor Dashcam Telemetry Sync' : 'AI Live Telemetry Sync',
+                    status: 'Synced from Detection Studio',
+                    mediaType: isVideo ? 'video' : 'image',
+                    videoUrl: isVideo ? (processedVideoUrl || videoPreviewUrl) : null,
+                    image: displayImgSrc || selectedSample?.image || '/images/pothole_real.jpg',
+                    detections: detectionResult.detections || []
+                  };
+                  if (typeof onPushToMap === 'function') {
+                    onPushToMap(incident);
+                  }
+                }}
+              >
+                <MapPin size={15} />
+                <span>Sync to GIS Map</span>
+              </button>
+
+              <button
+                className="detection-result-action detection-result-action-export"
+                onClick={handleExportAudit}
+              >
+                <Download size={15} />
+                <span>Export Audit</span>
+              </button>
+            </div>
         </div>
 
       {/* ── Deep Dimensional & Cavity Depth Analysis Modal ────────────────────────────────────── */}

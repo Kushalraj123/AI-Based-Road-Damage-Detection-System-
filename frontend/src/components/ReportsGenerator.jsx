@@ -678,6 +678,11 @@ export default function ReportsGenerator({ syncedAuditReport, onNavigateToDetect
         ? item.coordinates
         : [13.016830, 76.127376]);
 
+    const resolvedThumbnailUrl = item.thumbnail_url ? resolveMediaUrl(item.thumbnail_url) : null;
+    if (isVid && resolvedThumbnailUrl) {
+      fallbackImg = resolvedThumbnailUrl;
+    }
+
     const resolvedProcessedUrl = item.processed_url
       ? resolveMediaUrl(item.processed_url)
       : (isVid ? resolveMediaUrl('/processed/processed_5d234f54-afb9-4acb-8c8c-042b4cfadc47.mp4') : fallbackImg);
@@ -1719,7 +1724,7 @@ export default function ReportsGenerator({ syncedAuditReport, onNavigateToDetect
                       const sev = item.severity || 'High';
                       const thumbSrc = !isVid
                         ? (resolveMediaUrl(item.processed_url || item.original_url) || '/images/pothole_real.jpg')
-                        : '/images/pothole_survey.jpg';
+                        : (resolveMediaUrl(item.thumbnail_url) || '/images/pothole_survey.jpg');
 
                       return (
                         <tr
