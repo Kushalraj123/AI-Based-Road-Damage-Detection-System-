@@ -18,6 +18,7 @@ import {
   ShieldCheck
 } from 'lucide-react';
 import { sounds } from './SoundEffects';
+import RoadVisionLogo from './RoadVisionLogo';
 
 export default function Navbar({
   activeTab,
@@ -82,34 +83,7 @@ export default function Navbar({
             flexShrink: 0
           }}
         >
-          <div
-            style={{
-              width: '35px',
-              height: '35px',
-              borderRadius: '10px',
-              background: '#2563EB',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              boxShadow: '0 0 16px rgba(6, 182, 212, 0.4)',
-              position: 'relative',
-              flexShrink: 0
-            }}
-          >
-            <Scan size={18} color="#ffffff" />
-            <div
-              style={{
-                position: 'absolute',
-                top: '-2px',
-                right: '-2px',
-                width: '8px',
-                height: '8px',
-                borderRadius: '50%',
-                backgroundColor: '#22c55e',
-                border: '2px solid var(--bg-surface)'
-              }}
-            />
-          </div>
+          <RoadVisionLogo size={38} showLiveDot={true} />
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
               <span

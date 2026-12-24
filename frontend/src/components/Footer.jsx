@@ -1,6 +1,7 @@
 import React from 'react';
 import { Scan, Globe, Share2, Mail, ExternalLink, ShieldCheck, Radio, Sparkles } from 'lucide-react';
 import { sounds } from './SoundEffects';
+import RoadVisionLogo from './RoadVisionLogo';
 
 export default function Footer({ onNavigate }) {
   return (
@@ -32,20 +33,7 @@ export default function Footer({ onNavigate }) {
             style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '1rem', cursor: 'pointer' }}
             onClick={() => onNavigate('home')}
           >
-            <div
-              style={{
-                width: '36px',
-                height: '36px',
-                borderRadius: '10px',
-                background: '#2563EB',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: '#ffffff'
-              }}
-            >
-              <Scan size={20} />
-            </div>
+            <RoadVisionLogo size={40} />
             <span style={{ fontFamily: 'var(--font-heading)', fontWeight: 800, fontSize: '1.25rem' }}>
               RoadVision AI
             </span>
