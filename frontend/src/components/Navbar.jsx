@@ -139,6 +139,7 @@ export default function Navbar({
               </span>
             </div>
             <div
+              className="navbar-brand-subtitle"
               style={{
                 fontSize: '0.6rem',
                 fontFamily: 'var(--font-mono)',
@@ -283,7 +284,7 @@ export default function Navbar({
                 position: 'absolute',
                 top: 'calc(100% + 10px)',
                 right: 0,
-                width: '300px',
+                width: 'min(300px, calc(100vw - 1.5rem))',
                 padding: '0.85rem',
                 zIndex: 200,
                 border: '1px solid var(--border-glass)',
@@ -440,7 +441,7 @@ export default function Navbar({
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                  <Icon size={19} color={isActive ? 'var(--accent-blue)' : 'var(--text-secondary)'} />
+                  <Icon size={19} color={isActive ? '#ffffff' : 'var(--text-secondary)'} />
                   <span>{item.label}</span>
                 </div>
                 {item.badge && (

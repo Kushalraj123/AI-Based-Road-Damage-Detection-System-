@@ -5,7 +5,7 @@ import { sounds } from './SoundEffects';
 export default function Footer({ onNavigate }) {
   return (
     <footer
-      className="glass-panel"
+      className="glass-panel site-footer"
       style={{
         margin: '3rem 1rem 1.5rem 1rem',
         padding: '3.5rem 2rem 2rem 2rem',

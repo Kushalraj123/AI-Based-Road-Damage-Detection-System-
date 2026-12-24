@@ -460,7 +460,7 @@ export default function DashboardView({ onNavigateToDetection, onNavigateToMap }
       </div>
 
       {/* Secondary Analytics Row: Real Damage Types Breakdown + Severity Donut + Volume */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '1.5rem', marginBottom: '2rem' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '1.5rem', marginBottom: '2rem' }}>
         {/* Real Damage Type Distribution */}
         <div className="glass-panel" style={{ padding: '1.5rem' }}>
           <h3 style={{ fontSize: '1.05rem', fontWeight: 700, marginBottom: '0.25rem' }}>Distress Classification Breakdown</h3>

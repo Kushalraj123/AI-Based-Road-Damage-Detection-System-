@@ -626,17 +626,20 @@ export default function ThreeRoadDepthViewer({
 
       {/* Bottom Floating Telemetry & 3D Depth Inspection HUD */}
       {showHud && (
-        <div style={{
-          position: 'absolute',
-          bottom: '16px',
-          left: '16px',
-          right: '16px',
-          zIndex: 30,
-          display: 'grid',
-          gridTemplateColumns: compact && !isFullscreen ? '1fr' : 'minmax(0, 1.4fr) minmax(0, 1.6fr)',
-          gap: '1rem',
-          pointerEvents: 'none'
-        }}>
+        <div
+          className="depth-viewer-footer-grid"
+          style={{
+            position: 'absolute',
+            bottom: '16px',
+            left: '16px',
+            right: '16px',
+            zIndex: 30,
+            display: 'grid',
+            gridTemplateColumns: compact && !isFullscreen ? '1fr' : 'minmax(0, 1.4fr) minmax(0, 1.6fr)',
+            gap: '1rem',
+            pointerEvents: 'none'
+          }}
+        >
           {/* Left HUD: Active Distress 3D Depth Card */}
           <div style={{
             background: 'rgba(7, 10, 18, 0.92)',

@@ -19,7 +19,7 @@ export default function AboutArchitecture() {
         <div className="badge badge-purple" style={{ marginBottom: '0.75rem' }}>
           <Cpu size={13} /> DEEP LEARNING ARCHITECTURE
         </div>
-        <h1 style={{ fontSize: '2.5rem', fontWeight: 800, marginBottom: '0.75rem' }}>
+        <h1 style={{ fontSize: 'clamp(1.65rem, 4.5vw, 2.5rem)', fontWeight: 800, marginBottom: '0.75rem' }}>
           AI Neural Backbone & <span className="text-gradient">Computer Vision</span>
         </h1>
         <p style={{ color: 'var(--text-secondary)', maxWidth: '680px', margin: '0 auto', fontSize: '1rem' }}>
@@ -28,7 +28,7 @@ export default function AboutArchitecture() {
       </div>
 
       {/* Model Spec Grid */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1.5rem', marginBottom: '3rem' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: '1.5rem', marginBottom: '3rem' }}>
         <div className="glass-panel" style={{ padding: '1.75rem', background: 'var(--bg-glass-strong)' }}>
           <div style={{ width: '42px', height: '42px', borderRadius: '10px', background: 'rgba(6, 182, 212, 0.15)', color: 'var(--accent-cyan)', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: '1rem' }}>
             <Cpu size={22} />

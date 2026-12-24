@@ -1442,7 +1442,7 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
           <div className="badge badge-cyan" style={{ marginBottom: '0.5rem' }}>
             <Scan size={13} /> AI INFERENCE STUDIO
           </div>
-          <h1 style={{ fontSize: '2.25rem', fontWeight: 800 }}>
+          <h1 className="studio-header-title" style={{ fontSize: '2.25rem', fontWeight: 800 }}>
             Pavement Computer Vision <span className="text-gradient">Workspace</span>
           </h1>
           <p style={{ color: 'var(--text-secondary)', fontSize: '0.95rem' }}>
@@ -1451,12 +1451,13 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
         </div>
 
         {/* Studio Controls: Model & Threshold */}
-        <div className="glass-panel" style={{ padding: '0.75rem 1.25rem', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '1.25rem' }}>
+        <div className="glass-panel studio-controls-panel" style={{ padding: '0.75rem 1.25rem', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '1.25rem' }}>
           <div>
             <label style={{ fontSize: '0.72rem', color: 'var(--text-tertiary)', display: 'block', marginBottom: '0.2rem', fontFamily: 'var(--font-mono)' }}>
               NEURAL MODEL
             </label>
             <select
+              className="studio-model-select"
               value={selectedModel}
               onChange={(e) => {
                 const nextModel = e.target.value;
@@ -1488,7 +1489,7 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
               <span>SENSITIVITY / THRESHOLD</span>
               <span style={{ color: 'var(--accent-cyan)', fontWeight: 700 }}>{Math.round(confThreshold * 100)}%</span>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+            <div className="studio-threshold-row" style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
               <input
                 type="range"
                 min="0.04"
@@ -1546,7 +1547,7 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
       </div>
 
       {/* Input Channel Selector Tabs */}
-      <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.5rem', flexWrap: 'wrap' }}>
+      <div className="studio-input-tabs" style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.5rem', flexWrap: 'wrap' }}>
         {[
           { id: 'samples', label: 'Preset Road Scenarios', icon: Layers },
           { id: 'image', label: 'Upload Image', icon: ImageIcon },
@@ -1626,7 +1627,7 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
         <div
           onDragOver={(e) => e.preventDefault()}
           onDrop={handleFileDrop}
-          className="glass-panel"
+          className="glass-panel studio-dropzone"
           style={{
             padding: '2.5rem 1.5rem',
             textAlign: 'center',
@@ -1662,7 +1663,7 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
         <div
           onDragOver={(e) => e.preventDefault()}
           onDrop={handleVideoDrop}
-          className="glass-panel"
+          className="glass-panel studio-dropzone"
           style={{
             padding: '2.5rem 1.5rem',
             textAlign: 'center',
@@ -2072,6 +2073,7 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
           {/* Interactive Inspection Canvas Container */}
           <div
             ref={containerRef}
+            className="studio-canvas-container"
             style={{
               position: 'relative',
               width: '100%',
@@ -2793,7 +2795,7 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
           {/* Executive Condition Rating Card */}
           <div className="glass-panel" style={{ padding: '1.5rem', background: 'var(--bg-glass-strong)', border: '1px solid var(--border-glass)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '0.5rem' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+              <div className="studio-threshold-row" style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
                 <span className="mono-tag" style={{ color: 'var(--text-tertiary)' }}>INSPECTION TELEMETRY</span>
                 {inferenceTimeMs && (
                   <span style={{ fontSize: '0.7rem', fontFamily: 'var(--font-mono)', padding: '0.15rem 0.45rem', borderRadius: '4px', background: 'rgba(6, 182, 212, 0.15)', color: 'var(--accent-cyan)', border: '1px solid rgba(6, 182, 212, 0.3)' }}>
@@ -3230,7 +3232,7 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
                       </div>
 
                       {/* Dimension & Cavity Depth Metric Grid */}
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1.25fr', gap: '0.4rem' }}>
+                      <div className="studio-defect-metrics-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1.25fr', gap: '0.4rem' }}>
                         <div style={{
                           background: 'var(--bg-canvas)',
                           borderRadius: '6px',
@@ -3402,7 +3404,7 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
           onClick={() => setShowDeepDimensionModal(false)}
         >
           <div
-            className="glass-panel"
+            className="glass-panel studio-deep-modal-inner"
             style={{
               width: '95vw',
               maxWidth: '1440px',
@@ -3587,7 +3589,7 @@ export default function DetectionStudio({ onPushToMap, onGenerateReport }) {
                   </div>
 
                   {/* Selected Defect Cross-Section Visualizer & Elevation Profile */}
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '1.25rem', marginBottom: '1.5rem' }}>
+                  <div className="studio-deep-modal-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '1.25rem', marginBottom: '1.5rem' }}>
                     {/* SVG Elevation Cross-Section Diagram */}
                     <div style={{ background: 'var(--bg-canvas)', padding: '1.25rem', borderRadius: '12px', border: '1px solid var(--border-subtle)' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>

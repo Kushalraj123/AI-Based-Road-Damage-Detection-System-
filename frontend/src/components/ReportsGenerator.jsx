@@ -1282,6 +1282,7 @@ export default function ReportsGenerator({ syncedAuditReport, onNavigateToDetect
                   AUDIT TIMEFRAME SELECTOR
                 </label>
                 <select
+                  className="reports-timeframe-select"
                   value={timeframe}
                   onChange={(e) => handleTimeframeChange(e.target.value)}
                   style={{
@@ -1426,7 +1427,7 @@ export default function ReportsGenerator({ syncedAuditReport, onNavigateToDetect
       {!activeReport && (
         <div className="animate-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: '1.75rem' }}>
           {/* Top 4 KPI Metric Summary Cards for Selected Timeframe */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '1rem' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: '1rem' }}>
             {/* Photos Detected Card */}
             <div
               className="glass-panel"
@@ -1623,7 +1624,7 @@ export default function ReportsGenerator({ syncedAuditReport, onNavigateToDetect
                 </p>
               </div>
 
-              <div style={{ display: 'flex', gap: '0.5rem', background: 'var(--bg-canvas)', padding: '4px', borderRadius: '8px', border: '1px solid var(--border-subtle)' }}>
+              <div className="reports-filter-tabs" style={{ display: 'flex', gap: '0.5rem', background: 'var(--bg-canvas)', padding: '4px', borderRadius: '8px', border: '1px solid var(--border-subtle)' }}>
                 <button
                   onClick={() => setMediaFilter('ALL')}
                   style={{
@@ -1953,9 +1954,10 @@ export default function ReportsGenerator({ syncedAuditReport, onNavigateToDetect
 
             return (
               <div
+                className="manifest-media-grid"
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))',
                   gap: '1.5rem',
                   marginBottom: '1.75rem',
                   padding: '1.35rem',
@@ -2323,7 +2325,7 @@ export default function ReportsGenerator({ syncedAuditReport, onNavigateToDetect
                     </div>
 
                     {/* Structured Telemetry Metadata Grid */}
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem', marginBottom: '0.9rem' }}>
+                    <div className="manifest-meta-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem', marginBottom: '0.9rem' }}>
                       <div style={{ background: 'var(--bg-canvas)', padding: '0.65rem 0.8rem', borderRadius: '8px', border: '1px solid var(--border-subtle)' }}>
                         <div style={{ fontSize: '0.65rem', color: 'var(--text-tertiary)', fontFamily: 'var(--font-mono)' }}>SOURCE MEDIA FILE</div>
                         <div style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-primary)', marginTop: '2px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={activeReport.filename}>
@@ -2429,7 +2431,7 @@ export default function ReportsGenerator({ syncedAuditReport, onNavigateToDetect
           })()}
 
           {/* 3-Column Executive Summary Cards */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '1rem', marginBottom: '1.75rem' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))', gap: '1rem', marginBottom: '1.75rem' }}>
             {/* Location Card */}
             <div style={{ padding: '1.1rem', borderRadius: '10px', background: 'var(--bg-surface-elevated)', border: '1px solid var(--border-subtle)' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', color: 'var(--accent-cyan)', fontSize: '0.72rem', fontWeight: 700, fontFamily: 'var(--font-mono)', marginBottom: '0.4rem' }}>

@@ -101,11 +101,11 @@ export default function App() {
           className="toast-slide-in"
           style={{
             position: 'fixed',
-            top: '90px',
-            right: '24px',
+            top: '80px',
+            right: '12px',
             zIndex: 9999,
-            width: '340px',
-            padding: '1.25rem',
+            width: 'min(340px, calc(100vw - 1.5rem))',
+            padding: '1.1rem',
             background: 'var(--bg-glass-strong)',
             backdropFilter: 'blur(20px)',
             border: '2px solid var(--accent-purple)',

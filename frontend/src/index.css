@@ -775,15 +775,42 @@ html, body {
 
 /* Responsive Breakpoints: Mobile Phones (<= 640px) */
 @media (max-width: 640px) {
+  .navbar-header {
+    top: 6px !important;
+    margin: 0 0.5rem 0.85rem 0.5rem !important;
+    width: calc(100% - 1rem) !important;
+    padding: 0.45rem 0.7rem !important;
+    border-radius: 14px !important;
+  }
+
+  .navbar-brand-subtitle {
+    display: none !important;
+  }
+
   .hero-container-wrapper {
-    padding: 2rem 1rem 2.5rem 1rem !important;
-    margin: 0 0.5rem 2rem 0.5rem !important;
+    padding: 1.75rem 1rem 2rem 1rem !important;
+    margin: 0 0.5rem 1.75rem 0.5rem !important;
     min-height: auto !important;
+    border-radius: 16px !important;
+  }
+
+  .hero-cta-group {
+    flex-direction: column !important;
+    width: 100% !important;
+    gap: 0.65rem !important;
+    margin-bottom: 1.75rem !important;
+  }
+
+  .hero-cta-group > button {
+    width: 100% !important;
+    justify-content: center !important;
+    padding: 0.8rem 1.15rem !important;
+    font-size: 0.92rem !important;
   }
 
   .hero-stats-grid {
-    grid-template-columns: 1fr !important;
-    gap: 0.75rem !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 0.65rem !important;
   }
 
   .features-grid-layout {
@@ -792,8 +819,127 @@ html, body {
   }
 
   .pipeline-stage-deepdive {
-    padding: 1.25rem !important;
-    gap: 1.25rem !important;
+    padding: 1.1rem !important;
+    gap: 1.1rem !important;
+  }
+
+  /* Detection Studio mobile ergonomics */
+  .studio-header-title {
+    font-size: 1.55rem !important;
+    line-height: 1.2 !important;
+  }
+
+  .studio-controls-panel {
+    width: 100% !important;
+    padding: 0.85rem !important;
+    gap: 0.85rem !important;
+  }
+
+  .studio-controls-panel > div {
+    width: 100% !important;
+  }
+
+  .studio-model-select {
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+
+  .studio-threshold-row {
+    flex-wrap: wrap !important;
+    width: 100% !important;
+  }
+
+  .studio-threshold-row input[type="range"] {
+    flex: 1 1 120px !important;
+    width: 100% !important;
+  }
+
+  .studio-input-tabs {
+    width: 100% !important;
+  }
+
+  .studio-input-tabs > button {
+    flex: 1 1 calc(50% - 0.35rem) !important;
+    justify-content: center !important;
+    font-size: 0.78rem !important;
+    padding: 0.6rem 0.65rem !important;
+  }
+
+  .studio-dropzone {
+    padding: 1.5rem 1rem !important;
+  }
+
+  .studio-canvas-container {
+    min-height: 260px !important;
+  }
+
+  .studio-deep-modal-inner {
+    width: 96vw !important;
+    max-height: 92vh !important;
+    padding: 1rem !important;
+    border-radius: 14px !important;
+  }
+
+  .studio-deep-modal-grid {
+    grid-template-columns: 1fr !important;
+  }
+
+  .studio-defect-metrics-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+
+  .studio-defect-metrics-grid > :last-child {
+    grid-column: 1 / -1 !important;
+  }
+
+  /* Reports & View Manifest mobile ergonomics */
+  .report-sheet {
+    padding: 1rem !important;
+    border-radius: 12px !important;
+  }
+
+  .report-sheet h2 {
+    font-size: 1.25rem !important;
+  }
+
+  .manifest-media-grid {
+    grid-template-columns: 1fr !important;
+    padding: 0.85rem !important;
+    gap: 1rem !important;
+  }
+
+  .manifest-meta-grid {
+    grid-template-columns: 1fr !important;
+  }
+
+  .reports-timeframe-select {
+    min-width: 0 !important;
+    width: 100% !important;
+  }
+
+  .reports-filter-tabs {
+    width: 100% !important;
+    flex-wrap: wrap !important;
+  }
+
+  .reports-filter-tabs > button {
+    flex: 1 1 auto !important;
+    text-align: center !important;
+  }
+
+  /* Dashboard, Analytics, 3D Viewer & Footer */
+  .analytics-kpi-pair {
+    grid-template-columns: 1fr !important;
+  }
+
+  .depth-viewer-footer-grid {
+    grid-template-columns: 1fr !important;
+  }
+
+  .site-footer {
+    margin: 2rem 0.5rem 1rem 0.5rem !important;
+    padding: 2rem 1rem 1.25rem 1rem !important;
+    border-radius: 16px !important;
   }
 
   .table-responsive {
@@ -803,12 +949,12 @@ html, body {
   }
 
   .preview-canvas-container {
-    min-height: 280px !important;
-    max-height: 380px !important;
+    min-height: 260px !important;
+    max-height: 360px !important;
   }
 
   .leaflet-map-wrapper {
-    height: 380px !important;
+    height: 360px !important;
   }
 
   .detection-result-actions,
@@ -818,6 +964,12 @@ html, body {
 
   .detection-result-action-analysis {
     grid-column: auto;
+  }
+}
+
+@media (max-width: 400px) {
+  .hero-stats-grid {
+    grid-template-columns: 1fr !important;
   }
 }
 

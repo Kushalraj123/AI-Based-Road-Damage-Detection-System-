@@ -146,7 +146,7 @@ export default function HeroSection({ onStartDetection, onExploreDashboard, onEx
         {/* Cinematic Main Heading */}
         <h1
           style={{
-            fontSize: 'clamp(2.3rem, 3.7vw, 3.3rem)',
+            fontSize: 'clamp(1.75rem, 4.8vw, 3.3rem)',
             fontWeight: 800,
             lineHeight: 1.15,
             letterSpacing: '-0.03em',
@@ -174,6 +174,7 @@ export default function HeroSection({ onStartDetection, onExploreDashboard, onEx
 
         {/* Action Buttons */}
         <div
+          className="hero-cta-group"
           style={{
             display: 'flex',
             alignItems: 'center',

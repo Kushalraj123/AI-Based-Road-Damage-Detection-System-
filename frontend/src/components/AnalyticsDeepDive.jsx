@@ -159,7 +159,7 @@ export default function AnalyticsDeepDive() {
           </div>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '2rem', alignItems: 'center' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: '2rem', alignItems: 'center' }}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', marginBottom: '0.5rem' }}>
@@ -201,7 +201,7 @@ export default function AnalyticsDeepDive() {
           </div>
 
           {/* Results Summary Box */}
-          <div style={{ padding: '1.5rem', borderRadius: '16px', background: 'var(--bg-canvas)', border: '1px solid var(--border-glass)', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.25rem' }}>
+          <div className="analytics-kpi-pair" style={{ padding: '1.5rem', borderRadius: '16px', background: 'var(--bg-canvas)', border: '1px solid var(--border-glass)', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.25rem' }}>
             <div>
               <div style={{ fontSize: '0.72rem', color: 'var(--text-tertiary)', fontFamily: 'var(--font-mono)' }}>DIRECT SURVEY SAVINGS</div>
               <div style={{ fontSize: '1.8rem', fontWeight: 800, color: 'var(--severity-clear)', marginTop: '0.2rem' }}>
